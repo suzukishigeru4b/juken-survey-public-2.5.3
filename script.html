@@ -1,0 +1,1354 @@
+<script>
+  // 絵文字の準備 ↩️ 🗑 💾 🔍 ✅
+
+  //================================================================================
+  // 受験校調査アプリ クライアントサイドスクリプト
+  //================================================================================
+  // 構成（上から順に読めるように、依存の少ないものから並べている）
+  //   1. グローバル定義 ........ 設定・状態・DOMキャッシュなどの変数
+  //   2. 汎用ヘルパー .......... ダイアログ・型変換・サーバー通信（自動リトライ）
+  //   3. UI状態の制御 .......... 表示/非表示・ボタン・メッセージ
+  //   4. 初期化 ................ ページ読込 → 初期データ受信 → イベント登録
+  //   5. 大学データの読込 ...... Cache API → サーバー、gzip解凍
+  //   6. 教員モード ............ クラス選択と提出状況一覧
+  //   7. 受験校入力画面 ........ 受験データの取得・入力テーブル
+  //   8. 大学検索画面 .......... キーワード検索・選択
+  //   9. 受験データの送信 ...... 保存処理
+  //  10. 調査書発行願 .......... PDFのメール送信
+  //  11. 起動 .................. window.onload
+  //
+  // 処理の流れ
+  //   起動 → pageLoaded → getInitialData（サーバー）→ onInitialDataReceived
+  //     ├ 生徒：getExamDataList → onExamDataReceived → 入力 → 送信（sendExamDataWithRetry）
+  //     └ 教員：getStudentsList → クラス選択（handleClassSelect）→ 提出状況一覧
+  //              → 「確認/修正」（openStudentFromList）→ 入力 → 送信 → 「戻る」で一覧へ
+
+  //================================================================================
+  // 1. グローバル定義（設定・状態・DOMキャッシュ）
+  //================================================================================
+  // サーバーから受け取る列定義（列名 → 列番号）。生徒データ・受験データの添字参照に使う。
+  const arrDef = {
+    STUDENT_DATA: {},
+    EXAM_DATA: {},
+  }
+
+  // アプリケーション設定・サーバーから受け取ったデータの保持場所。
+  const config = {
+    myMailAddress: '',
+    userRole: '',
+    inputEnable: false,
+    studentMailAddress: '',
+    examMaxInputCount: 0,
+    examTypeOptions: [],
+    resultOptions: [],
+    teacherData: [],
+    allStudentsData: [],
+    currentStudentData: [],
+    examDataList: [],
+    universityCodeList: [],
+    universityCodeSerial: "0",
+    submissionSummary: {}
+  };
+
+  // DOM要素のキャッシュ（id → 要素）。cacheDomElements で登録し、入力テーブルの動的要素も追加される。
+  const dom = {};
+  // アプリケーションの状態フラグ（入力変更あり／削除操作／大学データ読込中）。
+  const status = {
+    isItemChanged: false,
+    isDeleted: false,
+    isUniversityCodeLoading: false
+  };
+
+  // 現在選択されている「進学」ラジオボタンの id（再クリックでの解除判定に使う）。
+  let selectedProceedRadioId = ""; // 選択されている進学先ラジオボタンのID
+  // 大学データの Cache API 設定（キャッシュ名・キー・有効期間24時間）。
+  const UNIVERSITY_DATA_CACHE = {
+    cacheName: 'university-data-v1',
+    cacheKey: (serial) => `/university-data?serial=${serial}`,
+    duration: 24 * 60 * 60 * 1000 // 24時間
+  };
+
+  // 大学コード → 大学名 の対応表（大学データ読込後に構築）。
+  const universityMap = new Map;
+  // 大学検索を呼び出した入力行の番号。
+  let currentRow = 0; // 大学検索を呼び出した行
+  // 現在のスクロール位置（scrollイベントで更新）。
+  let currentY = 0; //現在のスクロール位置
+  let currentX = 0;
+  // 入力画面のスクロール位置（検索画面を開いている間の退避用）。
+  let inputPosY = 0; // inputテーブル現在のスクロール位置
+  let inputPosX = 0;
+  // 大学検索画面のスクロール位置（入力画面に戻っている間の退避用）。
+  let searchPosY = 0; // inputテーブル現在のスクロール位置
+  let searchPosX = 0;
+  // debounce 用のタイマーID。
+  let debounceTimer;
+  // 大学検索結果の表示開始位置（0始まり）。
+  let displayStart = 0;
+  // 大学検索結果の1ページあたりの表示件数。
+  const displayStep = 50;
+
+  //================================================================================
+  // 2. 汎用ヘルパー（ダイアログ・型変換・サーバー通信）
+  //================================================================================
+  // 確認ダイアログ（<dialog>）を表示し、「はい」で true、「いいえ」で false を返す Promise を返す。message は HTML 可。（ブラウザの <dialog> に依存）
+  const confirmAsync = async (title, message) => {
+    if (dom.confirmDialogTitle) dom.confirmDialogTitle.textContent = title;
+    if (dom.confirmDialogMessage) dom.confirmDialogMessage.innerHTML = message; // HTMLで記述可
+    dom.confirmDialog?.showModal();
+    return new Promise(resolve => {
+      const eventBase = flag => () => {
+        dom.confirmDialog.close();
+        dom.confirmDialogButtonYes.removeEventListener("click", okEvent);
+        dom.confirmDialogButtonNo.removeEventListener("click", cancelEvent);
+        resolve(flag);
+      };
+      const okEvent = eventBase(true);
+      const cancelEvent = eventBase(false);
+      dom.confirmDialogButtonYes.addEventListener("click", okEvent);
+      dom.confirmDialogButtonNo.addEventListener("click", cancelEvent);
+    });
+  }
+
+  // サーバー（Sheets API）からは boolean が文字列で返るため、"TRUE"（大文字小文字は問わない）かどうかを判定する。
+  const isTrue = (val) => {
+    return String(val).toUpperCase() === 'TRUE';
+  }
+
+  // 最後の呼び出しから delay ミリ秒後に func を1回だけ実行する（連続入力の間引き）。
+  function debounce(func, delay) {
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(func, delay);
+  }
+
+  // google.script.run の関数を Promise で呼び出すラッパー。存在しない関数名は reject する。（通信リトライ制御の下請け）
+  function runGoogleScript(funcName, args) {
+    return new Promise((resolve, reject) => {
+      const runner = google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(reject);
+      if (typeof runner[funcName] !== 'function') {
+        reject(new Error(`Function '${funcName}' not found in google.script.run`));
+        return;
+      }
+      runner[funcName](...args);
+    });
+  }
+
+  // runGoogleScript に自動リトライ（指数バックオフ ＋ ±20%のジッター）を加えたラッパー。
+  // options: maxRetries / initialDelay / factor / showToast。混雑時は画面に再試行の案内を表示する。
+  async function runGoogleScriptWithRetry(funcName, args = [], options = {}) {
+    // デフォルト設定
+    const {
+      maxRetries = 3,       // 最大リトライ回数
+      initialDelay = 2000,  // 初回待機時間 (ms)
+      factor = 2,           // 待機時間の増加係数 (2秒 -> 4秒 -> 8秒...)
+      showToast = true      // リトライ時に画面に通知を出すか
+    } = options;
+    let attempt = 0;
+    while (true) {
+      try {
+        // google.script.run を Promise でラップして実行
+        return await runGoogleScript(funcName, args);
+      } catch (error) {
+        attempt++;
+        // リトライ上限に達したらエラーを投げて終了
+        if (attempt > maxRetries) {
+          console.error(`[Retry Failed] ${funcName}: Max retries reached.`, error);
+          throw error;
+        }
+        // 待機時間を計算 (Exponential Backoff)
+        // delay = initialDelay * (factor ^ (attempt - 1))
+        let delay = initialDelay * Math.pow(factor, attempt - 1);
+        // ジッター (Jitter) を追加: 待機時間を ±20% ランダムにずらす
+        // これにより、全員が一斉にリトライして再度衝突するのを防ぐ
+        const jitter = delay * 0.2 * (Math.random() - 0.5) * 2;
+        const finalDelay = Math.round(delay + jitter);
+        console.warn(`[Retry ${attempt}/${maxRetries}] ${funcName} failed. Retrying in ${finalDelay}ms...`, error);
+        // ユーザーへの通知（既存の setStatusMessage 等があれば活用）
+        if (showToast && typeof setStatusMessage === 'function') {
+          setStatusMessage(`混雑しています。${Math.round(finalDelay / 1000)}秒後に再試行します... (${attempt}/${maxRetries})`, true);
+        } else if (showToast && typeof setDialogSpinner === 'function') {
+          setDialogSpinner(` 混雑中...再接続(${attempt})`);
+        }
+        // 指定時間待機
+        await new Promise(resolve => setTimeout(resolve, finalDelay));
+      }
+    }
+  }
+
+
+  //================================================================================
+  // 3. UI状態の制御（表示/非表示・ボタン・メッセージ）
+  //================================================================================
+  // 要素の表示/非表示（.is-hidden）を切り替える。flag=true で非表示。
+  function setElementHidden(element, flag) {
+    element.classList.toggle('is-hidden', flag);
+  }
+
+  // 生徒モードのとき、ボタン領域を両端揃え（.button-area-space-between）にする。
+  function setButtonForStudent(element, flag) {
+    element.classList.toggle('button-area-space-between', flag);
+  }
+
+  // ダイアログの背景（::backdrop）の有無を切り替える。通信中は外して画面を隠さないようにする。
+  function setDialogBackdrop(element, flag) {
+    element.classList.toggle('back-drop', flag);
+  }
+
+  // 「調査書発行願」ボタンの有効/無効を切り替える。flag=true で無効。
+  function disableReportButton(flag) {
+    dom.issueReportButton1.disabled = flag;
+  }
+
+  // 「送信」ボタン（教員の未変更時は「戻る」）の有効/無効を切り替える。flag=true で無効。
+  function disableSendButton(flag) {
+    dom.sendFormButton1.disabled = flag;
+  }
+
+  // 大学コード入力欄と各行の「検索」ボタンを一括で有効/無効にする（大学データの読込中は無効）。
+  function disableSearchButton(flag) {
+    const buttons = document.querySelectorAll('.search-button');
+    buttons.forEach(button => {
+      button.disabled = flag;
+    });
+    const texts = document.querySelectorAll('.university-code');
+    texts.forEach(text => {
+      text.disabled = flag;
+    });
+  }
+
+  // 送信ボタンの横に注意メッセージ（例：変更有→）を表示する。空文字で消去。
+  function setSendMessage(text) {
+    dom.sendFormButton1Message.textContent = text;
+  }
+
+  // ヘッダーのステータス欄に、スピナー付きでメッセージを表示する（空文字で消去）。
+  function setStatusMessage(text) {
+    const idStatusMsg = dom.statusMessage;
+    idStatusMsg.innerHTML = '';
+    if (text.length) {
+      const spanSpinner = document.createElement("span");
+      spanSpinner.className = "span-spinner"
+      idStatusMsg.append(spanSpinner)
+      idStatusMsg.append(text)
+    }
+  }
+
+  // 処理中ダイアログ（progressDialog）の本文を「スピナー＋メッセージ」に差し替える。空文字ならスピナーも消す。
+  function setDialogSpinner(text) {
+    const idStatusMsg = dom.progressDialogMessageContainer;
+    idStatusMsg.replaceChildren();
+    if (text.length) {
+      const divSpinner = document.createElement("div");
+      divSpinner.className = "span-spinner-big"
+      idStatusMsg.append(divSpinner)
+      const divMessage = document.createElement("div");
+      divMessage.textContent = text
+      idStatusMsg.append(divMessage)
+    }
+  }
+
+  // 処理中ダイアログを開く（vis=true）/閉じる（vis=false）。
+  function showProgressDialog(vis) {
+    if (vis) {
+      if (!dom.progressDialog.open) dom.progressDialog.showModal();
+    } else {
+      dom.progressDialog.close(); // 削除の確認
+    }
+  }
+
+  // 「○年 ○組 ○番 氏名 …」の文字列を、指定した id の要素に表示する（生徒モードのヘッダー用）。
+  function setStudentName(id) {
+    let str = '';
+    str += (config.currentStudentData?.[arrDef.STUDENT_DATA.GRADE] || "") + '年 ';
+    str += (config.currentStudentData?.[arrDef.STUDENT_DATA.CLASS] || "") + '組 ';
+    str += (config.currentStudentData?.[arrDef.STUDENT_DATA.NUMBER] || "") + '番 氏名 ';
+    str += (config.currentStudentData?.[arrDef.STUDENT_DATA.NAME] || "");
+    if (dom[id]) dom[id].textContent = str;
+  }
+
+  // 教員モード：選択中の生徒を「○組 ○番 氏名」の形でヘッダーに表示する。生徒モードや空指定のときは非表示にする。
+  function setSelectedStudentInfo(student) {
+    if (!dom.selectedStudentInfo) return;
+    if (config.userRole !== 'teacher' || !student) {
+      dom.selectedStudentInfo.textContent = '';
+      setElementHidden(dom.selectedStudentInfo, true);
+      return;
+    }
+    let str = '';
+    str += (student?.[arrDef.STUDENT_DATA.GRADE] || "") + '年 ';
+    str += (student?.[arrDef.STUDENT_DATA.CLASS] || "") + '組 ';
+    str += (student?.[arrDef.STUDENT_DATA.NUMBER] || "") + '番 氏名 ';
+    str += (student?.[arrDef.STUDENT_DATA.NAME] || "");
+    dom.selectedStudentInfo.textContent = str;
+    setElementHidden(dom.selectedStudentInfo, false);
+  }
+
+  //================================================================================
+  // 4. 初期化（ページ読込・初期データ受信・イベント登録）
+  //================================================================================
+  // id を持つ全要素を dom オブジェクトに登録する（dom.xxx で参照できるようにする）。不要な要素も含まれる点に注意。
+  function cacheDomElements() {
+    // 不要な要素も含んでしまう点に注意
+    const elements = document.querySelectorAll('[id]');
+    elements.forEach(el => {
+      dom[el.id] = el;
+    });
+  }
+
+  // ページ読込時の入口。DOM要素を登録し、初期表示を整えてから getInitialData でサーバーの初期データを取得する。
+  function pageLoaded() {
+    cacheDomElements();
+    window.onbeforeunload = null;
+    setDialogSpinner(" 初期データ取得中・・・");
+    //setElementHidden(dom.selectorSection, true);
+    setElementHidden(dom.studentSelectorContainer, true);
+    setElementHidden(dom.inputSection, true);
+    setElementHidden(dom.submissionSection, true);
+    setElementHidden(dom.buttonArea, true);
+    showProgressDialog(true);
+    google.script.run
+      .withSuccessHandler(onInitialDataReceived)
+      .withFailureHandler(error => {
+        console.error(error);
+        showProgressDialog(false);
+        confirmAsync("エラー", "処理に失敗しました。<br>時間をおいて再度試すか、先生に連絡してください。<br>詳細: " + error.message);
+      })
+      .getInitialData();
+  }
+
+  // 初期データ受信後の処理。設定を config に取り込み、ロールで分岐する。
+  //   教員：生徒一覧を取得 → クラス選択 → 提出状況一覧 / 生徒：自分の受験データを取得して入力画面を表示。
+  function onInitialDataReceived(strJSON) {
+    const allData = JSON.parse(strJSON) || {};
+    config.myMailAddress = allData.myMailAddress || "";
+    arrDef.STUDENT_DATA = allData.studentStructure || {};
+    arrDef.EXAM_DATA = allData.examStructure || {};
+    config.userRole = allData.userRole || "";
+    config.examMaxInputCount = allData.examMaxCount || 0;
+    config.examTypeOptions = allData.examTypeOptions || [];
+    config.resultOptions = allData.resultOptions || [];
+    config.teacherData = allData.teacherData || [];
+    config.currentStudentData = allData.studentData || [];
+    config.examDataList = allData.examData || [];
+    config.universityCodeSerial = allData.universityCodeSerial || "0";
+    // 大学コードマスタの読込を開始（非同期。完了まで検索ボタンは無効）
+    getUniversityDataList();
+    setEventListeners();
+    disableSendButton(true);
+    if (dom.headerTitle) dom.headerTitle.textContent = allData.headerTitle;
+    // ===== 教員モード：生徒一覧の取得 → クラス選択 → 提出状況一覧 =====
+    if (config.userRole === 'teacher') {
+      if (dom.currentUserName) dom.currentUserName.textContent = "【教員モード】" + config.teacherData[1];
+      disableReportButton(true);
+      setElementHidden(dom.studentSelectorContainer, true);
+      setElementHidden(dom.inputSection, true);
+      setDialogSpinner("【教員モード】生徒一覧取得中・・・");
+      setDialogBackdrop(dom.progressDialog, false);
+      setButtonForStudent(dom.buttonArea, false);
+      google.script.run // 生徒一覧を非同期で取得
+        .withSuccessHandler(studentsJSON => {
+          showProgressDialog(false);
+          setDialogBackdrop(dom.progressDialog, true);
+          config.allStudentsData = JSON.parse(studentsJSON) || [];
+          showSelector();
+        })
+        .withFailureHandler(error => {
+          showProgressDialog(false);
+          setDialogBackdrop(dom.progressDialog, true);
+          console.error(error);
+          confirmAsync("エラー", "生徒データの取得に失敗しました。<br>詳細: " + error.message);
+        })
+        .getStudentsList();
+    } else if (allData.userRole === 'student') {
+      // ===== 生徒モード：入力許可を確認 → 自分の受験データを取得して入力画面を表示 =====
+      setButtonForStudent(dom.buttonArea, true);
+      setDialogBackdrop(dom.progressDialog, false);
+      setDialogSpinner("受験校データ取得中...");
+      config.inputEnable = allData.inputEnable;
+      if (config.inputEnable === false) { // APIで値取得後、サーバサイドで文字列をブールに変換
+        showProgressDialog(false);
+        confirmAsync("情報", "現在、管理者により入力が禁止されています。");
+        return;
+      }
+      config.studentMailAddress = config.currentStudentData[arrDef.STUDENT_DATA.MAIL_ADDR];
+      setStudentName("targetStudentName");
+      setElementHidden(dom.studentSelectorContainer, true);
+      setElementHidden(dom.inputSection, false);
+      setInputTable(); // 空のテーブルを先に表示
+      google.script.run // 受験データを非同期で取得
+        .withSuccessHandler(examJSON => {
+          showProgressDialog(false);
+          setDialogBackdrop(dom.progressDialog, true);
+          config.examDataList = JSON.parse(examJSON) || [];
+          setInputTable(); // データを反映
+        })
+        .withFailureHandler(error => {
+          showProgressDialog(false);
+          setDialogBackdrop(dom.progressDialog, true);
+          console.error(error);
+          confirmAsync("エラー", "受験データの取得に失敗しました。<br>詳細: " + error.message);
+        })
+        .getExamDataList();
+    } else {
+      // ===== 学籍データ・職員データのどちらにも未登録 =====
+      showProgressDialog(false);
+      confirmAsync("警告", "入力が許可されていません。<br>管理者に問い合わせてください。");
+      return;
+    }
+  }
+
+  // イベントリスナーの一括登録（クラス選択・入力テーブル・提出状況一覧・大学検索・スクロール位置の記録）。
+  // テーブルはイベント委譲で処理するため、再描画しても再登録は不要。
+  function setEventListeners() {
+    // イベントリスナー:classSelect
+    dom.classSelection.addEventListener('change', handleClassSelect);
+    // イベントリスナー:jukentable全体にリスナーを設定
+    const inputTableContainer = dom.inputTableContainer;
+    inputTableContainer.addEventListener('click', (event) => {
+      const target = event.target;
+      if (target.classList.contains('search-button')) {
+        const row = target.closest('tr'); // ボタンが所属する行を取得
+        const rank = row.querySelector('.rank-cell').textContent;
+        searchUniversityCode(rank);
+      }
+      if (target.classList.contains('clear-button')) {
+        const row = target.closest('tr');
+        const rank = row.querySelector('.rank-cell').textContent;
+        clearRow(rank);
+      }
+      if (target.classList.contains('proceed-radio')) {
+        onProceedRadioClicked(target);
+      }
+    });
+    inputTableContainer.addEventListener('change', (event) => {
+      const target = event.target;
+      setItemChanged();
+      if (target.classList.contains('university-code')) { // 大学コードが変更された
+        const row = target.closest('tr');
+        const rank = row.querySelector('.rank-cell').textContent;
+        setUniversityName('universityCode' + rank);
+      }
+    });
+    // 受験校テーブルのボタン
+    dom.sendFormButton1.addEventListener("click", handleSendOrBackButtonClick);
+    dom.issueReportButton1.addEventListener("click", requestReport);
+    // 提出状況一覧
+    dom.submissionTableContainer.addEventListener('click', (event) => {
+      const button = event.target.closest('.input-open-button');
+      if (button) openStudentFromList(button.dataset.mail);
+    });
+    // searchtable全体にリスナーを設定
+    const searchTableDiv = dom.searchTableContainer;
+    searchTableDiv.addEventListener('click', (event) => {
+      const target = event.target;
+      if (target.classList.contains('select-button')) {
+        const row = target.closest('tr');
+        const dcode = row.dataset.dcode
+        setUniversityCode(dcode);
+      }
+    });
+    // 検索テーブルのボタン
+    dom.searchButton.addEventListener("click", () => { displayStart = 0; searchKeyword(); }); // 先頭から表示
+    dom.keywordInput.addEventListener("input", () => { displayStart = 0; searchKeyword(); }); // 先頭から表示
+    dom.moveLeftButton.addEventListener('click', () => { displayStart -= displayStep; searchKeyword(); }) // 前のページへ
+    dom.moveRightButton.addEventListener('click', () => { displayStart += displayStep; searchKeyword(); }); // 次のページへ
+    dom.cancelButton.addEventListener("click", cancelSearch);
+    dom.searchBackground.addEventListener("click", cancelSearch);
+    dom.searchBody.addEventListener("click", (event) => { event.stopPropagation(); });
+
+    // スクロール位置の取得
+    window.addEventListener('scroll', () => { currentY = window.scrollY; currentX = window.scrollX; });
+  }
+
+
+  //================================================================================
+  // 5. 大学データの読込（Cache API → サーバー、gzip解凍）
+  //================================================================================
+  // 大学コードマスタの取得の入口。ブラウザのキャッシュ（Cache API・24時間）を優先し、なければサーバーから取得する。
+  async function getUniversityDataList() {
+    const cacheConfig = UNIVERSITY_DATA_CACHE;
+    if (await tryLoadFromCache(cacheConfig)) return; // キャッシュからデータ取得を試行
+    else await loadFromServer(cacheConfig); // サーバーからデータ取得
+  }
+
+  // Cache API から大学データを読み込む。有効期限内なら解凍して反映し true、なければ false を返す。
+  async function tryLoadFromCache(conf) {
+    try {
+      const cacheKey = conf.cacheKey(config.universityCodeSerial);
+      const cache = await caches.open(conf.cacheName);
+      const response = await cache.match(cacheKey);
+      if (!response) {
+        return false;
+      }
+      // タイムスタンプの検証
+      const cachedTimestamp = response.headers.get('X-Cache-Timestamp');
+      if (!cachedTimestamp) {
+        return false;
+      }
+      const age = Date.now() - parseInt(cachedTimestamp, 10);
+      if (age >= conf.duration) {
+        // 有効期限切れ
+        await cache.delete(cacheKey);
+        return false;
+      }
+      const cachedData = await response.text();
+      const decompressed = await decompressCachedData(cachedData);
+      updateLoadingState('大学データ読込中（キャッシュ）');
+      onUniversityDataReceived(decompressed);
+      return true;
+    } catch (e) {
+      console.warn('キャッシュアクセスに失敗:', e);
+      return false;
+    }
+  }
+
+  // サーバーから大学データ（gzip＋base64）を取得し、キャッシュに保存して解凍・反映する。失敗時は handleServerError。
+  async function loadFromServer(conf) {
+    updateLoadingState('大学データ取得中...');
+    try {
+      const response = await fetchUniversityDataFromServer(); // サーバから取得したbase64
+      await saveToCache(response, conf);
+      const decompressed = await decompressCachedData(response);
+      onUniversityDataReceived(decompressed);
+    } catch (e) {
+      handleServerError(e, conf);
+    }
+  }
+
+  // サーバーの getUniversityDataList を Promise 化して呼ぶ。圧縮済みの base64 文字列が返る。
+  async function fetchUniversityDataFromServer() {
+    return await new Promise((resolve, reject) => {
+      google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(reject)
+        .getUniversityDataList();
+    });
+  }
+
+  // 取得した大学データを、タイムスタンプ付きで Cache API に保存する。保存後に古いシリアルのキャッシュを削除する（失敗しても処理は続行）。
+  async function saveToCache(response, conf) {
+    try {
+      const cacheKey = conf.cacheKey(config.universityCodeSerial);
+      const cache = await caches.open(conf.cacheName);
+      // カスタムヘッダーにタイムスタンプを含めてResponseを作成
+      const headers = new Headers({
+        'Content-Type': 'text/plain',
+        'X-Cache-Timestamp': Date.now().toString()
+      });
+      const cacheResponse = new Response(response, { headers });
+      await cache.put(cacheKey, cacheResponse);
+      // 古いキャッシュをクリーンアップ
+      await cleanupOldCaches(conf);
+    } catch (e) {
+      console.warn('キャッシュ保存に失敗:', e);
+    }
+  }
+
+  // base64（gzip）の文字列を解凍して、JSON文字列に戻す。
+  async function decompressCachedData(cachedData) {
+    // サーバーからの応答がJSON文字列の場合はパース
+    let base64Data = cachedData;
+    if (typeof cachedData === 'string' && cachedData.startsWith('"')) {
+      try {
+        base64Data = JSON.parse(cachedData);
+      } catch (e) {
+        // パース失敗時はそのまま使用
+      }
+    }
+    const compressedData = await base64ToUint8ArrayAsync(base64Data);
+    return await decompressGzipAsync(compressedData);
+  }
+
+  // Base64 を Uint8Array に変換する。対応ブラウザ（Uint8Array.fromBase64）ではネイティブ実装を使い、非対応ならatobで変換する。
+  // ※下のコメントアウトされた2つは旧実装（参考）。
+  /*
+  async function base64ToUint8ArrayAsync(base64) {
+    // dataスキームを使ってBase64をBlobとして読み込む
+    const res = await fetch("data:application/octet-stream;base64," + base64);
+    const buffer = await res.arrayBuffer();
+    return new Uint8Array(buffer);
+  }
+  */
+  /*
+  async function base64ToUint8ArrayAsync(base64) {
+    try {
+      // atobでBase64をバイナリ文字列にデコード
+      const binaryString = atob(base64);
+      const len = binaryString.length;
+      // バイナリ文字列をUint8Arrayに転記
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+      }
+      return bytes;
+    } catch (e) {
+      throw new Error('Base64のデコードに失敗しました: ' + e.message);
+    }
+  }
+  */
+  async function base64ToUint8ArrayAsync(base64) {
+    try {
+      // 対応ブラウザではネイティブ実装を直接利用（ループ不要・高速）
+      if (typeof Uint8Array.fromBase64 === 'function') {
+        return Uint8Array.fromBase64(base64);
+      }
+      // 従来のフォールバック（CSPの影響を受けない）
+      console.warn("base64ToUint8ArrayAsync fallback");
+      const binaryString = atob(base64);
+      const len = binaryString.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+      }
+      return bytes;
+    } catch (e) {
+      throw new Error('Base64のデコードに失敗しました: ' + e.message);
+    }
+  }
+
+  // gzip を解凍して文字列を返す（ブラウザ標準の DecompressionStream を使用）。非対応ブラウザではエラー。
+  async function decompressGzipAsync(compressedData) {
+    if (!window.DecompressionStream) {
+      throw new Error('このブラウザはDecompressionStreamに対応していません。Chrome 80+を使用してください。');
+    }
+    const blob = new Blob([compressedData]);
+    const decompressedStream = blob.stream().pipeThrough(
+      new DecompressionStream('gzip')
+    );
+    const response = new Response(decompressedStream);
+    const decompressedText = await response.text();
+    return decompressedText;
+  }
+
+  // 解凍済みの大学データ（JSON）を config と universityMap に反映し、検索ボタンを有効にする。
+  function onUniversityDataReceived(str) {
+    config.universityCodeList = JSON.parse(str) || [];
+    config.universityCodeList.forEach(drow => universityMap.set(String(drow[0]), drow[1]));
+    status.isUniversityCodeLoading = false;
+    disableSearchButton(false);
+    setStatusMessage('');
+  }
+
+  // 大学データの読込中状態にする（検索ボタンを無効化し、ステータス欄にメッセージを表示）。
+  function updateLoadingState(message) {
+    status.isUniversityCodeLoading = true;
+    disableSearchButton(true);
+    setStatusMessage(message);
+  }
+
+  // 大学データの取得失敗時の処理。キャッシュを消してエラーダイアログを表示する。
+  function handleServerError(error, conf) {
+    console.error('サーバーデータ取得に失敗:', error);
+    // キャッシュをクリア
+    clearCache(conf);
+    showProgressDialog(false);
+    confirmAsync("エラー", "大学データの読み込みに失敗しました。<br>ページを再読み込みしてください。<br>詳細: " + error.message);
+  }
+
+  // 現在のシリアル以外の大学データキャッシュを削除する（大学データ更新後の古いキャッシュ対策）。
+  async function cleanupOldCaches(conf) {
+    try {
+      const cache = await caches.open(conf.cacheName);
+      const keys = await cache.keys();
+      const currentSerialParam = `serial=${config.universityCodeSerial}`;
+      const deletions = keys.map(request => {
+        // キャッシュキー（URL）に現在のシリアルパラメータが含まれていない場合は削除
+        if (!request.url.includes(currentSerialParam)) {
+          console.warn('古いキャッシュを削除:', request.url);
+          return cache.delete(request);
+        }
+        return Promise.resolve();
+      });
+      await Promise.all(deletions);
+    } catch (e) {
+      console.warn('キャッシュのクリーンアップに失敗:', e);
+    }
+  }
+
+  // 指定したキャッシュ設定の、現在のシリアルのキャッシュを削除する。
+  async function clearCache(conf) {
+    try {
+      const cacheKey = conf.cacheKey(config.universityCodeSerial);
+      const cache = await caches.open(conf.cacheName);
+      await cache.delete(cacheKey);
+      return true;
+    } catch (e) {
+      console.warn('キャッシュクリアに失敗:', e);
+      return false;
+    }
+  }
+
+  //================================================================================
+  // 6. 教員モード：クラス選択と提出状況一覧
+  //================================================================================
+  // 教員モード：生徒データからクラスの一覧（ソート済み）を作り、クラス選択プルダウンを表示する。
+  function showSelector() {
+    setElementHidden(dom.studentSelectorContainer, false);
+    setElementHidden(dom.buttonArea, true);
+    const classes = Array.from(new Set(config.allStudentsData.map(arr => arr[arrDef.STUDENT_DATA.CLASS])));
+    classes.sort(); // クラス名でソート
+    createClassSelector(classes);
+  }
+
+  // クラス選択プルダウン（dom.classSelection）の選択肢を作り直す。先頭は「選択」。
+  function createClassSelector(arr) {
+    const selectEl = dom.classSelection;
+    selectEl.replaceChildren();
+    const defaultOption = document.createElement('option');
+    defaultOption.value = '';
+    defaultOption.textContent = '選択';
+    defaultOption.selected = true;
+    defaultOption.disabled = false;
+    selectEl.appendChild(defaultOption);
+    arr.forEach(className => { // クラスのリストから <option> 要素を生成して追加
+      const option = document.createElement('option');
+      option.value = className;
+      option.textContent = className + '組';
+      selectEl.appendChild(option);
+    });
+  }
+
+  // クラスが選択されたときの処理。未保存の変更があれば確認し、入力画面を閉じて、選択クラスの提出状況一覧を表示する。
+  async function handleClassSelect() { // 選択されたクラスの提出状況一覧を表示
+    if (status.isItemChanged && !await confirmAsync("確認", "変更を保存せずに移動してよろしいですか")) {
+      return;
+    }
+    status.isItemChanged = false;
+    window.onbeforeunload = null;
+    setSendMessage('');
+    disableSendButton(true);
+    disableReportButton(true);
+    setElementHidden(dom.inputSection, true);
+    setElementHidden(dom.buttonArea, true);
+    setSelectedStudentInfo('');
+    const selClass = dom.classSelection.value;
+    if (!selClass) {
+      setElementHidden(dom.submissionSection, true);
+      return;
+    }
+    if (!await loadSubmissionSummary()) return;
+    setElementHidden(dom.submissionSection, false);
+    renderSubmissionTable();
+  }
+
+  // サーバーから提出状況の集計（受験校数・合格数・進学先）を取得して config.submissionSummary に保存する。成功時 true。
+  async function loadSubmissionSummary() {
+    setDialogSpinner(" 提出状況取得中・・・");
+    showProgressDialog(true);
+    try {
+      const json = await runGoogleScriptWithRetry('getSubmissionSummary');
+      config.submissionSummary = JSON.parse(json) || {};
+    } catch (error) {
+      console.error(error);
+      showProgressDialog(false);
+      await confirmAsync("エラー", "提出状況の取得に失敗しました。<br>詳細: " + error.message);
+      return false;
+    }
+    showProgressDialog(false);
+    return true;
+  }
+
+  // 選択中のクラスの提出状況一覧（出席番号順）を描画する。受験校数0の生徒は氏名を青色で表示し、各行に「確認/修正」ボタンを置く。
+  function renderSubmissionTable() {
+    const container = dom.submissionTableContainer;
+    container.replaceChildren();
+    const selClass = dom.classSelection.value;
+    if (!selClass) return;
+    const S = arrDef.STUDENT_DATA;
+    const students = config.allStudentsData
+      .filter(row => String(row[S.CLASS]) === String(selClass))
+      .sort((a, b) => (Number(a[S.NUMBER]) || 0) - (Number(b[S.NUMBER]) || 0)); // 出席番号順
+    const table = document.createElement('table');
+    table.classList.add('submission-table');
+    const headRow = table.createTHead().insertRow();
+    headRow.classList.add('table-header-row');
+    ['出席番号', '氏名', '受験校数', '合格数', '進学先', '操作'].forEach(text => {
+      const th = document.createElement('th');
+      th.textContent = text;
+      headRow.appendChild(th);
+    });
+
+    const tbody = table.createTBody();
+    students.forEach(student => {
+      const mail = student[S.MAIL_ADDR];
+      const [count, passCount, shingaku] = config.submissionSummary[mail] || [0, 0, ''];
+      const tr = tbody.insertRow();
+      addSubmissionCell(tr, '出席番号：', student[S.NUMBER], 'text-center');
+      const nameCell = addSubmissionCell(tr, '氏名：', student[S.NAME], 'text-left');
+      if (count === 0) nameCell.classList.add('is-empty'); // 受験校数0は氏名の色を変える
+      addSubmissionCell(tr, '受験校数：', count, 'text-center');
+      addSubmissionCell(tr, '合格数：', passCount, 'text-center');
+      addSubmissionCell(tr, '進学先：', shingaku, 'text-left');
+      const buttonCell = addSubmissionCell(tr, '確認/修正：', '', 'text-center');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'input-open-button';
+      button.textContent = '確認/修正';
+      button.dataset.mail = mail;
+      buttonCell.appendChild(button);
+    });
+    container.appendChild(table);
+  }
+
+  // 提出状況一覧の1セルを作って行に追加する。data-label はスマートフォン表示（カード型）の項目名。
+  function addSubmissionCell(tr, label, value, alignClass) {
+    const td = tr.insertCell();
+    td.dataset.label = label; // スマートフォン表示用のラベル
+    td.classList.add(alignClass);
+    td.textContent = value ?? '';
+    return td;
+  }
+
+  // 一覧の「確認/修正」ボタン：該当生徒を選択状態にして、受験データを取得し、入力画面に切り替える。
+  function openStudentFromList(mailAddr) {
+    const student = config.allStudentsData.find(row => row[arrDef.STUDENT_DATA.MAIL_ADDR] === mailAddr);
+    if (!student) return;
+    // ヘッダーのクラス選択を同期
+    dom.classSelection.value = String(student[arrDef.STUDENT_DATA.CLASS]);
+    config.currentStudentData = student;
+    config.studentMailAddress = mailAddr;
+    setSelectedStudentInfo(student);
+    getExamDataList(); // 取得完了時（onExamDataReceived）に入力画面へ切り替わる
+  }
+
+  // 教員モード：入力画面を閉じて、最新の集計で提出状況一覧に戻る。
+  async function backToSubmissionList() {
+    window.onbeforeunload = null;
+    setSendMessage('');
+    setSelectedStudentInfo('');
+    setElementHidden(dom.inputSection, true);
+    setElementHidden(dom.buttonArea, true);
+    if (!dom.classSelection.value) return;
+    if (!await loadSubmissionSummary()) return;
+    setElementHidden(dom.submissionSection, false);
+    renderSubmissionTable();
+  }
+
+
+  //================================================================================
+  // 7. 受験校入力画面（受験データの取得・入力テーブル）
+  //================================================================================
+  // 対象の生徒（config.studentMailAddress）の受験データをサーバーから取得する。完了後は onExamDataReceived。
+  function getExamDataList() {
+    setDialogSpinner(" 志望校データ取得中・・・");
+    showProgressDialog(true);
+    setSendMessage('');
+    status.isItemChanged = false;
+    google.script.run
+      .withSuccessHandler(onExamDataReceived)
+      .withFailureHandler(error => {
+        console.error(error);
+        showProgressDialog(false); // くるくるを消す
+        confirmAsync("エラー", "処理に失敗しました。<br>時間をおいて再度試すか、先生に連絡してください。<br>詳細: " + error.message);
+      })
+      .getExamDataList(config.studentMailAddress)
+  }
+
+  // 受験データ受信後の処理。入力テーブルを描画し、教員は「戻る」ボタン、生徒は「送信」ボタンの表示にする。
+  function onExamDataReceived(strJSON) {
+    status.isDeleted = false;
+    config.examDataList = JSON.parse(strJSON);
+    showProgressDialog(false);
+    disableReportButton(false);
+    setElementHidden(dom.submissionSection, true);
+    setElementHidden(dom.inputSection, false);
+    setInputTable();
+    if (config.userRole === 'teacher') {
+      dom.sendFormButton1.textContent = '戻る';
+      disableSendButton(false);
+    } else {
+      dom.sendFormButton1.textContent = '送信';
+    }
+    if (status.isUniversityCodeLoading === false) disableSearchButton(false);
+  }
+
+  // 受験校の入力テーブルを生成する（最大登録件数ぶんの行）。データのある行は大学コード・大学名・受験形態・合否・進学を反映する。
+  function setInputTable() {
+    setElementHidden(dom.buttonArea, false);
+    // ----- テーブル本体（行テンプレートを最大登録件数ぶん複製して、データのある行に値を反映）-----
+    const template = dom.examRowTemplate;
+    const tableBody = document.createElement('tbody');
+    for (let i = 0; i < config.examMaxInputCount; i++) {
+      const rowClone = template.content.cloneNode(true);
+      const hasData = i < config.examDataList.length;
+      const jukenItem = hasData ? config.examDataList[i] : null; // データがあれば取得、なければnull
+      const dcode = rowClone.querySelector('.university-code');
+      const dname = rowClone.querySelector('.university-name');
+      const keitaiCell = rowClone.querySelector('.exam-type-select-cell');
+      const gouhiCell = rowClone.querySelector('.result-select-cell');
+      const shingakuRadio = rowClone.querySelector('.proceed-radio');
+      const searchBtn = rowClone.querySelector('.search-button');
+      const clearBtn = rowClone.querySelector('.clear-button');
+      rowClone.querySelector('.rank-cell').textContent = i + 1;
+      dcode.id = 'universityCode' + (i + 1);
+      dname.id = 'universityName' + (i + 1);
+      shingakuRadio.id = 'proceed' + (i + 1);
+      searchBtn.id = 'searchButton' + (i + 1);
+      clearBtn.id = 'deleteButton' + (i + 1);
+      dom['universityCode' + (i + 1)] = dcode;
+      dom['universityName' + (i + 1)] = dname;
+      dom['proceed' + (i + 1)] = shingakuRadio;
+      dom['searchButton' + (i + 1)] = searchBtn;
+      dom['deleteButton' + (i + 1)] = clearBtn;
+      if (hasData) {
+        dcode.value = jukenItem[arrDef.EXAM_DATA.DAIGAKU_CODE] || '';
+        dname.textContent = jukenItem[arrDef.EXAM_DATA.DAIGAKU_NAME] || '';
+        keitaiCell.appendChild(createExamTypeSelect(i, jukenItem[arrDef.EXAM_DATA.KEITAI] || ''));
+        gouhiCell.appendChild(createResultSelect(i, jukenItem[arrDef.EXAM_DATA.GOUHI] || ''));
+        if (isTrue(jukenItem[arrDef.EXAM_DATA.SHINGAKU]) === true) { // サーバサイドから渡されたbool値は文字列
+          shingakuRadio.checked = true;
+          selectedProceedRadioId = shingakuRadio.id;
+        }
+      } else {
+        keitaiCell.appendChild(createExamTypeSelect(i, ""));
+        gouhiCell.appendChild(createResultSelect(i, ""));
+      }
+      tableBody.appendChild(rowClone);
+    }
+    // ----- ヘッダー行 -----
+    const tr = document.createElement("tr");
+    tr.classList.add("thead-row");
+    tr.classList.add("table-header-row");
+    // ヘッダーの配列
+    const headers = [
+      "No",
+      "大学コード",
+      "学校名・学部・学科・方式・日程",
+      "試験形態",
+      "合否",
+      "進学",
+      "削除"
+    ];
+    headers.forEach((text, i) => {
+      const th = document.createElement("th");
+      th.textContent = text;
+      tr.appendChild(th);
+    });
+    const tHead = document.createElement('thead');
+    tHead.appendChild(tr);
+    const table = document.createElement('table');
+    table.classList.add('input-table');
+    table.appendChild(tHead);
+    table.appendChild(tableBody);
+    const inputTableContainer = dom.inputTableContainer;
+    inputTableContainer.replaceChildren();
+    inputTableContainer.appendChild(table);
+    // ----- 描画 -----
+    // 大学データが既にロードされている場合は、ボタンを有効にする
+    if (status.isUniversityCodeLoading === false && config.universityCodeList.length > 0) {
+      disableSearchButton(false);
+    }
+  }
+
+  // 受験形態のプルダウンを作る（i は0始まりの行番号、selectedValue は選択済みの値）。
+  function createExamTypeSelect(i, selectedValue) {
+    const select = document.createElement('select');
+    select.name = 'examType' + (i + 1);
+    select.id = 'examType' + (i + 1);
+    dom['examType' + (i + 1)] = select;
+    config.examTypeOptions.forEach(optionValue => {
+      const option = document.createElement('option');
+      option.value = optionValue;
+      option.textContent = optionValue;
+      if (optionValue === selectedValue) {
+        option.selected = true;
+      }
+      select.appendChild(option);
+    });
+    return select;
+  }
+
+  // 合否のプルダウンを作る（i は0始まりの行番号、selectedValue は選択済みの値）。
+  function createResultSelect(i, selectedValue) {
+    const select = document.createElement('select');
+    select.name = 'result' + (i + 1);
+    select.id = 'result' + (i + 1);
+    dom['result' + (i + 1)] = select;
+    config.resultOptions.forEach(optionValue => {
+      const option = document.createElement('option');
+      option.value = optionValue;
+      option.textContent = optionValue;
+      if (optionValue === selectedValue) {
+        option.selected = true;
+      }
+      select.appendChild(option);
+    });
+    return select;
+  }
+
+  // 同じ大学コードが他の行に入力されていれば、その行番号（1始まり）を返す。なければ 0。
+  function checkDuplicate(inputId) {
+    const input = dom[inputId];
+    for (let i = 0; i < config.examMaxInputCount; i++) {
+      let id = 'universityCode' + (i + 1);
+      const ddata = dom[id];
+
+      if (ddata !== input) {
+        if (input.value.trim() === ddata.value.trim()) {
+          return i + 1;
+        }
+      }
+    }
+    return 0;
+  }
+
+  // 大学コード入力欄の値から大学名を表示する。重複・不正なコードはメッセージを出して入力欄をクリアする。
+  function setUniversityName(dn) {
+    const dcodeSpan = dom[dn];
+    const dcode = dcodeSpan.value.trim();
+    const dnameSpan = dom[dn.replace('universityCode', 'universityName')];
+    if (dcode.length === 0) {
+      dnameSpan.innerHTML = '';
+      return;
+    }
+    const row = checkDuplicate(dn);
+    if (row > 0) {
+      dnameSpan.innerHTML = `<span style="color:red;">${dcode}は志望校${row}と重複しています</span>`;
+      dcodeSpan.value = ''; // 不正なコードをクリア              
+      return;
+    }
+    const dname = universityMap.get(dcode);
+    if (dname) {
+      dnameSpan.textContent = dname;
+    } else {
+      dnameSpan.innerHTML = `<span style="color:red;">コードに誤りがあります</span>`;
+      dcodeSpan.value = ''; // 不正なコードをクリア
+    }
+  }
+
+  // 「進学」ラジオボタンの処理。選択済みのものを再度押すと選択を解除する（同時に1つだけ選べる）。
+  function onProceedRadioClicked(radioItem) {
+    if (radioItem.id === selectedProceedRadioId) {
+      radioItem.checked = false; // 選択を解除
+      selectedProceedRadioId = ""; // 選択状態をクリア
+      setItemChanged();
+    } else {
+      selectedProceedRadioId = radioItem.id;
+    }
+  }
+
+  // 志望校の削除/復元（論理削除）。確認後、行を取消線で無効化してボタンを「戻す」に切り替える。もう一度押すと復元する。
+  async function clearRow(i) {
+    let result = await confirmAsync("削除/復元", "志望校 " + i + " を変更しますか？");
+    if (result) {
+      const idc = dom["universityCode" + i];
+      const idb = dom["searchButton" + i];
+      const idn = dom["universityName" + i];
+      const idk = dom["examType" + i];
+      const idr = dom["result" + i];
+      const ids = dom["proceed" + i];
+      const arrid = [idc, idb, idn, idk, idr, ids];
+      const idd = dom["deleteButton" + i];
+      if (idk.disabled === false) { // idc, idnは大学コード読み込み前は disable
+        arrid.forEach(id => {
+          id.disabled = true;
+          id.style.textDecoration = "line-through";
+          id.style.opacity = 0.6;
+        });
+        idd.textContent = "戻す";
+      } else {
+        arrid.forEach(id => {
+          id.disabled = false;
+          id.style.textDecoration = "none";
+          id.style.opacity = 1;
+        });
+        idd.textContent = "削除";
+      }
+      setItemChanged();
+    }
+  }
+
+  // 入力内容が変更されたことを記録する。送信ボタンを有効化し、発行願ボタンを無効化して、ページ離脱時の警告を設定する。
+  function setItemChanged() {
+    if (!status.isItemChanged) {
+      status.isItemChanged = true;
+      dom.sendFormButton1.textContent = '送信';
+      disableSendButton(false);
+      disableReportButton(true);
+      setSendMessage('変更有→')
+      window.onbeforeunload = function (e) {
+        e.returnValue = "変更を保存せずに移動します。よろしいですか？";
+      }
+    }
+  }
+
+
+  //================================================================================
+  // 8. 大学検索画面
+  //================================================================================
+  // 大学検索画面を開く（row は検索を呼び出した行の番号）。
+  function searchUniversityCode(row) {
+    currentRow = row;
+    toggleSearchDisplay(true);
+    displayStart = 0;
+    searchKeyword();
+  }
+
+  // 入力画面と大学検索画面を切り替える。切り替え時に、双方のスクロール位置を保存・復元する。
+  function toggleSearchDisplay(flag) {
+    if (flag) {
+      inputPosY = currentY;
+      inputPosX = currentX;
+      window.scrollTo(searchPosX, searchPosY);
+      setElementHidden(dom.searchBackground, false);
+      setElementHidden(dom.inputBackground, true);
+    } else {
+      searchPosY = currentY;
+      searchPosX = currentX;
+      window.scrollTo(inputPosX, inputPosY);
+      setElementHidden(dom.searchBackground, true);
+      setElementHidden(dom.inputBackground, false);
+    }
+  }
+
+  // キーワード（全角・半角スペース区切りの AND 条件）で大学データを絞り込み、結果の表を描画する。
+  // 1ページ displayStep 件。連続入力に対応するため、入力が止まって800ms後に実行する（デバウンス）。
+  /*
+  // フィルタをかけたデータを都度サーバーから取得する
+  function getFilteredUniversity(searchWord) {
+    return new Promise((resolve, reject) => {
+      google.script.run
+        .withSuccessHandler(str => resolve(JSON.parse(str)))
+        .withFailureHandler(reject)
+        .getFilteredUniversityDataList(searchWord, displayStart, displayStep);
+    });
+  }
+  */
+  function searchKeyword() {
+    // デバウンス処理を挟む
+    debounce(async () => {
+      const keywordInput = dom.keywordInput.value;
+      const dcTotal = dom.displayCountTotal;
+      const dcRange = dom.displayCountRange;
+      const resultsContainer = dom.searchTableContainer;
+      resultsContainer.replaceChildren(); // 前回の検索結果をクリ
+      // ----- 大学データ全件事前ロード
+      const keywords = keywordInput.replace(/　/g, ' ').split(' ').filter(kw => kw); // 空のキーワードを除外
+      const filteredData = config.universityCodeList.filter(row =>
+        keywords.every(kw => (row[1] || "").includes(kw) || String(row[0] || "").includes(kw))
+      );
+      const limitedData = filteredData.slice(displayStart, displayStart + displayStep);
+      const total = filteredData.length;
+      // ----- 大学データ都度ゲット
+      /*
+      setSearchMessage('　検索中．．．');
+      const objResult = await getFilteredUniversity(keywordInput);
+      setSearchMessage('');
+      const limitedData = objResult.data;
+      const total = objResult.total;
+      */
+      // -----
+      const moveLeft = dom.moveLeftButton;
+      const moveRight = dom.moveRightButton;
+
+      moveLeft.disabled = (displayStart <= 0);
+      moveRight.disabled = (displayStart + displayStep >= total);
+      const dend = total > displayStart + displayStep ? displayStart + displayStep : total
+      dcRange.textContent = ` ${displayStart + 1} ～ ${dend} `;
+      dcTotal.textContent = ` ／ ${total} 件`;
+      // 2. 検索結果テーブルの作成
+      const table = document.createElement('table');
+      table.classList.add('search-table');
+      // テーブルヘッダーの作成
+      const tableHead = table.createTHead();
+      const headerRow = tableHead.insertRow();
+      headerRow.classList.add('table-header-row');
+      const headers = ['学校名・学部・学科・入試方式・日程', '大学コード', '選択'];
+      headers.forEach(text => {
+        const th = document.createElement('th');
+        th.textContent = text;
+        headerRow.appendChild(th);
+      });
+      const tableBody = table.createTBody();
+      tableBody.id = "searchTable";
+      limitedData.forEach(dataRow => {
+        const code = dataRow[0];
+        const name = dataRow[1];
+        const tr = tableBody.insertRow();
+        tr.classList.add("result-row");
+        tr.dataset.dcode = dataRow[0];
+        tr.dataset.dname = dataRow[1];
+        // 学校名セル
+        const nameCell = tr.insertCell();
+        nameCell.textContent = name;
+        nameCell.dataset.label = "学校名等："; // レスポンシブ対応のラベル
+        // 大学コードセル
+        const codeCell = tr.insertCell();
+        codeCell.dataset.label = "コード：";
+        codeCell.classList.add("text-center");
+        const codeInput = document.createElement('input');
+        codeInput.type = 'text';
+        codeInput.value = code;
+        codeInput.readOnly = true;
+        codeInput.size = 10;
+        codeCell.appendChild(codeInput);
+        // 選択ボタンセル
+        const buttonCell = tr.insertCell();
+        buttonCell.classList.add("text-center");
+        const selectButton = document.createElement('button');
+        selectButton.textContent = '選択';
+        selectButton.classList.add("select-button");
+        buttonCell.appendChild(selectButton);
+      });
+      resultsContainer.appendChild(table);
+    }, 800);
+  }
+
+  // 検索結果で選ばれた大学コードを、呼び出し元の行に設定して検索画面を閉じる。
+  function setUniversityCode(dcode) {
+    const dcodeSpan = dom['universityCode' + currentRow];
+    dcodeSpan.value = String(dcode);
+    setUniversityName('universityCode' + currentRow);
+    setItemChanged();
+    cancelSearch(); // 検索画面を閉じる
+  }
+
+  // 大学検索画面を閉じて、入力画面に戻る。
+  function cancelSearch() {
+    toggleSearchDisplay(false);
+  }
+
+
+  //================================================================================
+  // 9. 受験データの送信（保存）
+  //================================================================================
+  // 送信/戻るボタンの振り分け。教員で未変更なら一覧に戻り、変更があれば送信する。
+  async function handleSendOrBackButtonClick() {
+    if (config.userRole === 'teacher' && !status.isItemChanged) {
+      await backToSubmissionList();
+      return;
+    }
+    await sendExamDataWithRetry();
+  }
+
+  // 受験データを送信する（確認 → 送信中表示 → データ収集 → サーバー呼び出し（自動リトライ） → 結果の反映）。
+  async function sendExamDataWithRetry() {
+    if (!status.isItemChanged) return;
+    // ユーザー確認
+    if (!await confirmDataSave()) return;
+    // UI状態の初期化
+    initializeSendUI();
+    // データ収集と送信
+    try {
+      const examData = collectExamData();
+      const response = await runGoogleScriptWithRetry('sendExamData', [JSON.stringify(examData), config.studentMailAddress]);
+      onExamDataSent(response);
+    } catch (error) {
+      handleSendError(error);
+    }
+  }
+
+  // 送信前の確認ダイアログを表示する（離脱警告は解除する）。「はい」で true。
+  async function confirmDataSave() {
+    window.onbeforeunload = null;
+    return await confirmAsync("データの保存", "データを送信しますか？");
+  }
+
+  // 送信開始時のUI初期化（処理中ダイアログ表示、送信ボタン無効化、発行願ボタン有効化）。
+  function initializeSendUI() {
+    setDialogSpinner(" 志望校データ送信中・・・");
+    showProgressDialog(true);
+    disableSendButton(true);
+    disableReportButton(false);
+    config.examDataList.length = 0;
+  }
+
+  // 入力テーブル全行から、送信用の受験データの配列を作る。大学コードが空の行は含めない。
+  function collectExamData() {
+    const examData = [];
+    for (let i = 0; i < config.examMaxInputCount; i++) {
+      const rowData = createExamDataRow(i + 1);
+      if (rowData) {
+        examData.push(rowData);
+      }
+    }
+    return examData;
+  }
+
+  // 1行分の送信データを作る（受験校DBの列順）。大学コードが空なら null。削除状態は DEL_FLAG として送る。
+  function createExamDataRow(index) {
+    const dcode = dom[`universityCode${index}`].value;
+    const isDelete = dom[`examType${index}`].disabled;
+    if (!dcode || dcode.length === 0) {
+      dom[`universityName${index}`].textContent = '';
+      return null;
+    }
+    return [
+      '', // TIME_STAMP
+      config.currentStudentData[arrDef.STUDENT_DATA.MAIL_ADDR], // MAIL_ADDR
+      isDelete, // DEL_FLAG
+      String(dcode), // DAIGAKU_CODE
+      universityMap.get(String(dcode)), // DAIGAKU_NAME
+      dom[`result${index}`].value, // GOUHI
+      dom[`examType${index}`].value, // KEITAI
+      dom[`proceed${index}`].checked // SHINGAKU
+    ];
+  }
+
+  // 送信失敗時の処理。処理中ダイアログを閉じてエラーダイアログを表示する。
+  function handleSendError(error) {
+    console.error(error);
+    showProgressDialog(false);
+    confirmAsync("エラー", "データの保存に失敗しました。<br>時間をおいて再度試すか、先生に連絡してください。<br>詳細: " + error.message);
+  }
+
+  // 送信完了後の処理。サーバーが返した最新データで入力テーブルを再描画する。教員は入力画面に留まりボタンが「戻る」になる。
+  function onExamDataSent(strJSON) {
+    setSendMessage('');
+    status.isItemChanged = false;
+    if (config.userRole === 'teacher') {
+      dom.sendFormButton1.textContent = '戻る';
+      disableSendButton(false);
+    } else {
+      dom.sendFormButton1.textContent = '送信';
+      disableSendButton(true);
+    }
+    showProgressDialog(false);
+    // ----- サーバーから返された最新データで入力テーブルを再描画 -----
+    if (strJSON) {
+      config.examDataList = JSON.parse(strJSON);
+      setInputTable();
+      // 教員モードでは入力画面に留まる
+      if (config.userRole === 'teacher') {
+        setSelectedStudentInfo(config.currentStudentData);
+        setElementHidden(dom.submissionSection, true);
+        setElementHidden(dom.inputSection, false);
+        setElementHidden(dom.buttonArea, false);
+      }
+    }
+  }
+
+
+  //================================================================================
+  // 10. 調査書発行願（PDFメール送信）
+  //================================================================================
+  // 「調査書発行願」ボタン：確認後、サーバーの sendPdf を呼んでPDFを作成し、自分宛にメール送信する。時間がかかる。
+  async function requestReport() {
+    let result = await confirmAsync("メール送信", config.myMailAddress + "<br>に発行願を送信しますか？");
+    if (!result) return;
+    setDialogSpinner(" 交付願PDF作成中・・・<br>（時間のかかる作業です）");
+    showProgressDialog(true);
+    google.script.run
+      .withSuccessHandler(onReportCreated)
+      .withFailureHandler(error => {
+        console.error(error);
+        showProgressDialog(false); // くるくるを消す
+        confirmAsync("エラー", "処理に失敗しました。<br>時間をおいて再度試すか、先生に連絡してください。<br>詳細: " + error.message);
+      })
+      .sendPdf(config.studentMailAddress);
+  }
+
+  // 調査書発行願のメール送信が完了したときの処理（処理中ダイアログを閉じる）。
+  function onReportCreated() {
+    showProgressDialog(false);
+  }
+
+
+  //================================================================================
+  // 11. 起動
+  //================================================================================
+  window.onload = pageLoaded;
+
+</script>
