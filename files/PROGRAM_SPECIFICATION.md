@@ -1,6 +1,6 @@
 # プログラム仕様書
 
-[![Version](https://img.shields.io/badge/version-2.5.1-blue.svg)](./VERSION_CHANGES.md)
+[![Version](https://img.shields.io/badge/version-2.5.3-blue.svg)](./VERSION_CHANGES.md)
 [![Platform](https://img.shields.io/badge/platform-Google%20Apps%20Script-4285F4.svg)](https://developers.google.com/apps-script)
 [![For](https://img.shields.io/badge/対象-開発者-red.svg)](#)
 
@@ -93,6 +93,39 @@ juken-survey/
 | `css.html` | スタイルシート | CSS変数, ダークモード, レスポンシブ対応 |
 | `script.html` | クライアントサイド処理 | UI操作, 非同期通信, リトライ, 大学データのキャッシュ |
 | `appsscript.json` | プロジェクト設定 | マニフェストファイル |
+
+### ソースコードの構成
+
+各ファイルは、上から順に読めるよう、依存の少ないものから章立てして並べています。
+
+**`main.js`（サーバーサイド）**
+
+| 章 | 内容 |
+|:---|:---|
+| 1-1 | 定数・グローバル変数（`DATA_SHEETS`、列定義、`RESULT_FLAG_VALUE`、`passResultSet`、PDF用定数、`CACHE_TARGET_SHEETS`） |
+| 1-2 | 汎用ヘルパー（`isTrue`、`convertIfDate`、`calculateBaseYear`、`formatBenesseDate`、`getColLetter`、`makeSheetApiRequest`、`createLapTimer`） |
+| 2 | トリガー・エントリポイント（`doGet`、`include`、`onOpen`、`onEdit`、`onChange`、`checkAndUpdateCache`、`incrementUniversitySerial`、`setupTriggers`） |
+| 3-1〜3-4 | クライアント連携関数（初期化、マスタ取得、受験データ操作、PDF作成・メール送信（`createSheetPDF` を含む）） |
+| 4 | 設定・権限・バリデーション（`getSettings`、`getPassResultSet`、`isTeacherUser`、`isValidUser`、`validateInputData`） |
+| 5 | データアクセス・キャッシュ（`putCacheSafe`、`getBatchSheetDataWithCache`、`getSheetDataApiWithCache`、`getExamRowsByMailAddr`、`getUniversityRowsByCodes`、`warmUpCache` ほか） |
+| 6 | 管理者・メンテナンス用関数（校内DB用データ生成、削除レコード処理、大学データインポート） |
+| 7 | エラーログ（`logErrorToSheet`） |
+
+**`script.html`（クライアントサイド）**
+
+| 節 | 内容 |
+|:---|:---|
+| 1 | グローバル定義（`arrDef`、`config`、`dom`、`status`、各種状態変数） |
+| 2 | 汎用ヘルパー（`confirmAsync`、`isTrue`、`debounce`、`runGoogleScript`、`runGoogleScriptWithRetry`） |
+| 3 | UI状態の制御（表示/非表示、ボタン、メッセージ、スピナー） |
+| 4 | 初期化（`pageLoaded`、`onInitialDataReceived`、`setEventListeners`） |
+| 5 | 大学データの読込（Cache API → サーバー、gzip解凍） |
+| 6 | 教員モード（クラス選択と提出状況一覧） |
+| 7 | 受験校入力画面（受験データの取得、入力テーブル） |
+| 8 | 大学検索画面 |
+| 9 | 受験データの送信（保存） |
+| 10 | 調査書発行願（PDFメール送信） |
+| 11 | 起動（`window.onload`） |
 
 ---
 
@@ -286,6 +319,7 @@ erDiagram
 | `isTrue(val)` | Sheets API は真偽値も文字列で返すため、`String(val).toUpperCase() === 'TRUE'` で判定 |
 | `getColLetter(n)` | 列番号を列文字へ変換（`1→A`, `27→AA` など複数文字に対応） |
 | `makeSheetApiRequest(sheetDef)` | `DATA_SHEETS` の定義から `{ id, range }` を生成。`COLS>0` なら `'シート名'!A:X` |
+| `createLapTimer(label)` | 処理時間の計測用。`lap(工程名)` で前回からの経過ミリ秒を記録し、`report()` で `[label] 合計 …ms \| 工程=…ms \| …` の1行をログへ出力する。現在は `sendPdf` で使用 |
 | `calculateBaseYear(date)` | Benesse インポート用の基準年度。4月〜12月は当年、1月〜3月は前年 |
 | `formatBenesseDate(mmdd, baseYear)` | `MMDD` を `yyyy/M/d` へ変換。4〜12月は基準年、1〜3月は基準年+1。`"0000"` や4桁以外は空文字 |
 | `convertIfDate(data, format)` | Date 型の場合のみ指定書式の文字列へ変換（PDF の差し込み用） |
@@ -525,7 +559,7 @@ flowchart TD
 
 #### `sendPdf(mailAddr)`
 
-調査書交付願 PDF を生成し、**実行ユーザー自身のメールアドレス宛** に送信します。頻度の低い操作のため `getValues()` による読み取りで実装されています。受験校が30校を超える場合は、30校ごとにテンプレートを複製して複数ページを作成し、**ページごとに別のPDF** として添付します。
+調査書交付願 PDF を生成し、**実行ユーザー自身のメールアドレス宛** に送信します。受験校DB・大学データは全件を読まず、対象の生徒の行と、受験校の大学コードの行だけを Sheets API で取得します（v2.5.3）。受験校が30校を超える場合は、30校ごとにテンプレートを複製して複数ページを作成し、**ページごとに別のPDF** として添付します。
 
 ```mermaid
 sequenceDiagram
@@ -536,13 +570,15 @@ sequenceDiagram
     participant M as Gmail
 
     C->>S: sendPdf(mailAddr)
-    S->>S: isValidUser / 学籍データ・受験データ取得 / ページ数の算出
+    S->>S: isValidUser / 学籍データ取得
+    S->>SS: 受験校DB（対象の生徒の行）・大学データ（受験校のコードの行）を Sheets API で取得
+    S->>S: ページ数の算出
     S->>SS: 一時スプレッドシート作成
     loop ページ数分
         S->>SS: テンプレートシートをコピー（p1, p2, ...）
         S->>SS: fillPdfPage（番号・日時・生徒情報・受験データを埋め込み）
     end
-    S->>SS: 空の既定シートを削除
+    S->>SS: flush（書き込みを確定）
     loop ページ数分
         S->>D: 指定シート（gid）をPDFエクスポート
         D-->>S: PDF Blob
@@ -559,6 +595,8 @@ sequenceDiagram
 | ページ数 | `ceil(受験校数 / PDF_ROWS_PER_PAGE)`（最小1）。`PDF_MAX_PAGES` を超えると `受験校数が上限（150校）を超えているため、調査書交付願を作成できません。`（画面にそのまま表示） |
 | 日時 | 各シートの `P2` に `yyyy年MM月dd日 HH時mm分` |
 | 生徒情報 | 各シートの `G4:P8` 内の `${学籍データのヘッダー名}` を生徒の値で置換（日付型は `yyyy/MM/dd`）。セルが数値・日付でも `String(value)` で処理する |
+| 受験データの取得 | `getExamRowsByMailAddr`: B列（メールアドレス）で該当行を特定し、その行だけを `batchGet`。論理削除の行は取得後に除外 |
+| 大学データの取得 | `getUniversityRowsByCodes`: A列（コード）で受験校の行を特定し、その行だけを `batchGet`。日付列は `Date` に戻す |
 | 受験データ | 各シートの `A11:F40`（1ページ**30行**）に、そのページ分の コード / 大学名 / 受験形態 / 入試日 / 発表日 / 手続き締切 を出力 |
 | 番号の振り直し | 2ページ目以降は、番号列を 31〜、61〜 に書き換える。番号列は `PDF_NUMBER_COL`、`null` のときは `findPdfNumberCol()` が11〜40行目が 1〜30 の連番の列を自動検出する（受験データの書き込み**前**に実行） |
 | PDF出力 | シートごとに `createSheetPDF(ssName, ssID, gid, true)`。ページ数が2以上のときは `{一時ファイル名}_1.pdf`、`_2.pdf`… とする |
@@ -567,13 +605,16 @@ sequenceDiagram
 | 送信者名 | 設定シートの「メール送信者名」（空欄のときは `管理者`） |
 | 後処理 | `finally` で一時ファイルを必ずゴミ箱へ移動 |
 | エラー処理 | `logErrorToSheet` に記録。「学籍データに対象…」「受験校数が上限…」のメッセージはそのまま、それ以外は汎用メッセージで throw |
+| 計測ログ | `createLapTimer` で各工程の所要時間を計測し、`finally` で1行のログ（`[sendPdf] 合計 …ms \| …`）を出力。成功・失敗にかかわらず出力される |
 
 > [!NOTE]
 > `gid` を指定せず、スプレッドシート全体を1つのPDFとして出力する方式は、実機で HTTP 400 エラーとなったため採用していません。シートごとに `gid` を指定して出力しています。
+>
+> 一時スプレッドシートの既定の空シートは、削除しません（`gid` を指定した出力には含まれないため）。書き込み（`SpreadsheetApp`）の後、PDF出力（`UrlFetchApp`）の前に `flush()` で確定する必要があります。
 
-#### `fillPdfPage(sheet, crrDate, studentData, pageExamData, allUniversityData, offset)`
+#### `fillPdfPage(sheet, crrDate, studentData, pageExamData, universityRows, offset)`
 
-PDFテンプレートの1シート（1ページ分）に、番号（2ページ目以降）・日時・生徒情報・受験データを書き込みます。`offset` はそのページの先頭が全体の何校目か（0始まり）です。
+PDFテンプレートの1シート（1ページ分）に、番号（2ページ目以降）・日時・生徒情報・受験データを書き込みます。`offset` はそのページの先頭が全体の何校目か（0始まり）、`universityRows` は受験校の大学コードに該当する行だけの配列です。
 
 #### `findPdfNumberCol(sheet)`
 
@@ -588,6 +629,11 @@ PDFテンプレートの1シート（1ページ分）に、番号（2ページ�
 | `getBatchSheetDataWithCache(sheetDefs)` | 複数シートを一括取得。キャッシュ未命中のシートだけを `Values.batchGet` で取得して保存 |
 | `getSheetDataApiWithCache(sheetDef)` | 1シート取得（キャッシュ付き）。空データはキャッシュしない |
 | `getSheetDataApi(sheetDef)` | `Values.get` で取得。失敗時はログ記録のうえ **空配列を返す** |
+| `getColumnValuesApi(sheetName, colLetter)` | 指定シートの1列を、書式なしの値（`UNFORMATTED_VALUE`）で全行取得。空セルは `''` |
+| `getRowsByNumbersApi(sheetName, rowNumbers, lastColLetter, colCount)` | 指定した行番号（1始まり）の行を `Values.batchGet` でまとめて取得（40範囲ずつ分割）。末尾の空セルは API が省略するため、`colCount` まで補完する |
+| `serialToDate(serial, timeZone)` | 日付のシリアル値（1899-12-30 からの日数）を、スプレッドシートのタイムゾーンの0時の `Date` に変換。`getValues()` が返す日付セルと同じ値にするため |
+| `getExamRowsByMailAddr(mailAddr)` | 受験校DBのB列で該当行を特定し、その行だけを取得（論理削除の行を含む）。`{ rows, scanned }` を返す |
+| `getUniversityRowsByCodes(codes)` | 大学データのA列で、指定した大学コードの行（重複時は最初の行）だけを取得。出願締切・試験日・発表日（F〜H列）の数値は `Date` に戻す。`{ rows, scanned }` を返す |
 | `warmUpCache(sheetName)` | 指定シートを再取得してキャッシュを強制更新。保存に失敗した場合は `エラーログ` にも記録 |
 | `putCacheSafe(cache, key, data, ttlSec)` | `cache.put` を `try-catch` で保護して保存（既定6時間）。失敗時は `console.warn` を出し、古い値が残らないよう該当キーを `remove` して `false` を返す |
 | `warmUpAllCache()` | 設定 / 職員 / 学籍 / 合否選択肢 / 受験形態選択肢 を一括更新 |
@@ -624,7 +670,7 @@ PDFテンプレートの1シート（1ページ分）に、番号（2ページ�
 |:---|:---|
 | `createData()` | 受験校DB（削除除外）・学籍データ・大学データを結合し、`校内DB用` シートへ出力 |
 | `queryDeleteMarkedRows()` | 確認ダイアログ → `deleteMarkedRows()` |
-| `deleteMarkedRows()` | ドキュメントロック（最大120秒待機）を取得し、削除フラグ `TRUE` の行を除いて受験校DBを書き直す。メニューと3時間ごとのトリガーから実行 |
+| `deleteMarkedRows()` | ドキュメントロック（最大120秒待機）を取得し、削除フラグ `TRUE` の行を除いて受験校DBを書き直す。書き込みを `flush()` で確定してからロックを解放する。メニューと3時間ごとのトリガーから実行 |
 | `clearUniversityData()` | 大学データを消去しヘッダーのみ再作成 |
 | `importUniversityData()` | 表示中のシートを Benesse データとして大学データへ取り込み |
 
@@ -734,14 +780,17 @@ flowchart TD
 
 | 領域 | 内容 |
 |:---|:---|
-| ヘッダー（sticky） | タイトル / ユーザー名・ステータス・選択中の生徒（`selectedStudentInfo`: 「○組○番 氏名」、教員のみ）・対象生徒名 / コントロール行（クラス選択 + 「調査書発行願」「送信」ボタン） |
+| ヘッダー（sticky） | タイトル / ユーザー名・ステータス・選択中の生徒（`selectedStudentInfo`: 「○年 ○組 ○番 氏名 ○○」、教員のみ）・対象生徒名 / コントロール行（クラス選択 + 「調査書発行願」「送信」ボタン） |
 | `submissionSection` | 提出状況一覧（教員のみ）。`renderSubmissionTable()` が `submissionTableContainer` に表を生成 |
 | `inputSection` | 入力テーブル（`examRowTemplate` から行を複製して生成） |
 | `searchBackground` | 大学検索画面（入力画面と排他的に表示） |
-| ダイアログ | `progressDialog`（処理中）、`confirmDialog`（確認・エラー、`confirmAsync` で Promise 化） |
+| ダイアログ | `progressDialog`（処理中）、`confirmDialog`（確認・エラー、`confirmAsync` で Promise 化。メッセージは `\n` で改行でき、HTMLとしては解釈されない） |
 
 > [!NOTE]
 > 操作ボタンはヘッダー内の1組のみです（旧版にあった画面下部の重複ボタンは廃止）。
+
+> [!NOTE]
+> **画面メッセージの改行**: `setDialogSpinner`（処理中ダイアログ）、`setStatusMessage`（ステータス欄）、`confirmAsync`（確認・エラーダイアログ）は、メッセージ中の `\n` で改行できます。`appendTextWithBreaks(parent, text)` が、テキストを `\n` で分割し、テキストノードと `<br>` 要素として追加します。いずれも `innerHTML` は使わないため、メッセージ中のHTMLは解釈されません（`<br>` と書いても、そのまま文字として表示されます）。
 
 #### `setInputTable()`
 
@@ -774,7 +823,7 @@ flowchart TD
 | `loadSubmissionSummary()` | `getSubmissionSummary` を `runGoogleScriptWithRetry` で呼び、`config.submissionSummary` に保存。成功時 `true` |
 | `renderSubmissionTable()` | 選択クラスの生徒を出席番号順に並べ、`出席番号 / 氏名 / 受験校数 / 合格数 / 進学先 / 操作` の表を生成。受験校数0の氏名セルに `is-empty` を付与。700px以下は `data-label` によるカード表示 |
 | `openStudentFromList(mailAddr)` | 「確認/修正」ボタンから呼ばれ、対象生徒を `currentStudentData` / `studentMailAddress` に設定して `getExamDataList()` を実行（取得後に `onExamDataReceived` が入力画面へ切替） |
-| `setSelectedStudentInfo(student)` | 教員モードのとき、ヘッダーに「○組○番 氏名」を表示（空を渡すと非表示） |
+| `setSelectedStudentInfo(student)` | 教員モードのとき、ヘッダーに「○年 ○組 ○番 氏名 ○○」を表示（空を渡すと非表示） |
 | `handleSendOrBackButtonClick()` | 教員で未変更なら `backToSubmissionList()`、それ以外は `sendExamDataWithRetry()` |
 | `backToSubmissionList()` | 入力画面・操作ボタン領域を閉じ、`loadSubmissionSummary()` で再集計して一覧を再表示 |
 
@@ -815,7 +864,7 @@ flowchart TD
 | 無効化 | 大学データ更新で設定シートのシリアルが変わると、キーが変わり自動的に再取得。`cleanupOldCaches` が旧シリアルの項目を削除 |
 | 解凍 | `base64ToUint8ArrayAsync`（`atob`）→ `decompressGzipAsync`（`DecompressionStream('gzip')`） |
 | 失敗時 | キャッシュを削除し、エラーダイアログを表示 |
-| 手動クリア | `clearUniversityDataCache()` |
+| 手動クリア | なし（以前あった未使用の `clearUniversityDataCache()` は削除。シリアルが変わると自動で入れ替わる） |
 
 ---
 
@@ -947,6 +996,7 @@ flowchart TD
 | 公開される関数 | `google.script.run` からはトップレベルの全関数が呼び出せる（管理用関数も含む）。非公開にするには関数名の末尾に `_` を付ける |
 | メール件名の設定 | 設定シートの「メール件名」は読み込まれるが、`sendPdf` は `{ページタイトル}-{氏名}` を件名に使用している |
 | PDFのページ数 | 1ページ30行（`A11:F40`）。31校以上はテンプレートを複製して複数ページになり、ページごとに別のPDFとして添付される。上限は `PDF_MAX_PAGES`（5ページ = 150校）で、最大登録件数もこの範囲に収める |
+| PDF発行の所要時間 | 1ページで6〜7秒程度（実測の一例）。受験校DBのB列（メールアドレス）と大学データのA列（コード、約3万行）は、毎回その1列を読み込む。各工程の時間は `[sendPdf]` のログで確認できる |
 | PDFの一括出力 | `gid` を指定しないスプレッドシート全体の出力は HTTP 400 となるため使えない。シートごとに出力する |
 | キャッシュ容量 | `CacheService` は1キー約100KBが上限（学籍データで約700〜1,000人が目安）。超えた場合はキャッシュを使わず毎回シートから取得する（動作は継続・表示は遅くなる） |
 | 論理削除の自動物理削除 | 3時間ごとのトリガーで削除フラグ付き行が物理削除されるため、誤削除の復元は削除後ごく短時間に限られる |

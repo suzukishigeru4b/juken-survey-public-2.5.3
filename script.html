@@ -91,10 +91,13 @@
   //================================================================================
   // 2. 汎用ヘルパー（ダイアログ・型変換・サーバー通信）
   //================================================================================
-  // 確認ダイアログ（<dialog>）を表示し、「はい」で true、「いいえ」で false を返す Promise を返す。message は HTML 可。（ブラウザの <dialog> に依存）
+  // 確認ダイアログ（<dialog>）を表示し、「はい」で true、「いいえ」で false を返す Promise を返す。
   const confirmAsync = async (title, message) => {
     if (dom.confirmDialogTitle) dom.confirmDialogTitle.textContent = title;
-    if (dom.confirmDialogMessage) dom.confirmDialogMessage.innerHTML = message; // HTMLで記述可
+    if (dom.confirmDialogMessage) {
+      dom.confirmDialogMessage.replaceChildren();
+      appendTextWithBreaks(dom.confirmDialogMessage, message); // \n で改行（HTMLとしては解釈しない）
+    }
     dom.confirmDialog?.showModal();
     return new Promise(resolve => {
       const eventBase = flag => () => {
@@ -109,6 +112,37 @@
       dom.confirmDialogButtonNo.addEventListener("click", cancelEvent);
     });
   }
+
+  // 処理中ダイアログの表示/非表示を切り替える。メッセージを指定するとスピナー付きで開き、空文字または省略で閉じる。
+  const showProgressDialog = (text = '') => {
+    const container = dom.progressDialogMessageContainer;
+    container.replaceChildren();
+    if (text) {
+      const divSpinner = document.createElement('div');
+      divSpinner.className = 'span-spinner-big';
+      container.append(divSpinner);
+      const divMessage = document.createElement('div');
+      appendTextWithBreaks(divMessage, text);
+      container.append(divMessage);
+      if (!dom.progressDialog.open) dom.progressDialog.showModal();
+    } else {
+      if (dom.progressDialog.open) dom.progressDialog.close();
+    }
+  };
+
+  // ヘッダーのステータス欄に、スピナー付きでメッセージを表示する（空文字で消去）。
+  const setStatusMessage = (text = '') => {
+    const idStatusMsg = dom.statusMessage;
+    idStatusMsg.replaceChildren();
+    if (text.length) {
+      const spanSpinner = document.createElement("span");
+      spanSpinner.className = "span-spinner";
+      idStatusMsg.append(spanSpinner);
+      const spanMessage = document.createElement("span"); // flexコンテナ内で1つの項目として扱うため span で包む
+      appendTextWithBreaks(spanMessage, text);
+      idStatusMsg.append(spanMessage);
+    }
+  };
 
   // サーバー（Sheets API）からは boolean が文字列で返るため、"TRUE"（大文字小文字は問わない）かどうかを判定する。
   const isTrue = (val) => {
@@ -168,15 +202,14 @@
         // ユーザーへの通知（既存の setStatusMessage 等があれば活用）
         if (showToast && typeof setStatusMessage === 'function') {
           setStatusMessage(`混雑しています。${Math.round(finalDelay / 1000)}秒後に再試行します... (${attempt}/${maxRetries})`, true);
-        } else if (showToast && typeof setDialogSpinner === 'function') {
-          setDialogSpinner(` 混雑中...再接続(${attempt})`);
+        } else if (showToast && typeof showProgressDialog === 'function') {
+          showProgressDialog(` 混雑中...再接続(${attempt})`);
         }
         // 指定時間待機
         await new Promise(resolve => setTimeout(resolve, finalDelay));
       }
     }
   }
-
 
   //================================================================================
   // 3. UI状態の制御（表示/非表示・ボタン・メッセージ）
@@ -223,39 +256,13 @@
     dom.sendFormButton1Message.textContent = text;
   }
 
-  // ヘッダーのステータス欄に、スピナー付きでメッセージを表示する（空文字で消去）。
-  function setStatusMessage(text) {
-    const idStatusMsg = dom.statusMessage;
-    idStatusMsg.innerHTML = '';
-    if (text.length) {
-      const spanSpinner = document.createElement("span");
-      spanSpinner.className = "span-spinner"
-      idStatusMsg.append(spanSpinner)
-      idStatusMsg.append(text)
-    }
-  }
-
-  // 処理中ダイアログ（progressDialog）の本文を「スピナー＋メッセージ」に差し替える。空文字ならスピナーも消す。
-  function setDialogSpinner(text) {
-    const idStatusMsg = dom.progressDialogMessageContainer;
-    idStatusMsg.replaceChildren();
-    if (text.length) {
-      const divSpinner = document.createElement("div");
-      divSpinner.className = "span-spinner-big"
-      idStatusMsg.append(divSpinner)
-      const divMessage = document.createElement("div");
-      divMessage.textContent = text
-      idStatusMsg.append(divMessage)
-    }
-  }
-
-  // 処理中ダイアログを開く（vis=true）/閉じる（vis=false）。
-  function showProgressDialog(vis) {
-    if (vis) {
-      if (!dom.progressDialog.open) dom.progressDialog.showModal();
-    } else {
-      dom.progressDialog.close(); // 削除の確認
-    }
+  // テキストを、改行コード（\n）の位置で <br> に変換しながら要素に追加する。
+  // テキストノードとして追加するため、HTMLとしては解釈されない（<br> などの文字はそのまま表示される）。
+  function appendTextWithBreaks(parent, text) {
+    String(text).split('\n').forEach((line, i) => {
+      if (i > 0) parent.appendChild(document.createElement('br'));
+      parent.appendChild(document.createTextNode(line));
+    });
   }
 
   // 「○年 ○組 ○番 氏名 …」の文字列を、指定した id の要素に表示する（生徒モードのヘッダー用）。
@@ -269,7 +276,7 @@
   }
 
   // 教員モード：選択中の生徒を「○組 ○番 氏名」の形でヘッダーに表示する。生徒モードや空指定のときは非表示にする。
-  function setSelectedStudentInfo(student) {
+function setSelectedStudentInfo(student) {
     if (!dom.selectedStudentInfo) return;
     if (config.userRole !== 'teacher' || !student) {
       dom.selectedStudentInfo.textContent = '';
@@ -301,19 +308,17 @@
   function pageLoaded() {
     cacheDomElements();
     window.onbeforeunload = null;
-    setDialogSpinner(" 初期データ取得中・・・");
-    //setElementHidden(dom.selectorSection, true);
+    showProgressDialog("初期データ取得中・・・");
     setElementHidden(dom.studentSelectorContainer, true);
     setElementHidden(dom.inputSection, true);
     setElementHidden(dom.submissionSection, true);
     setElementHidden(dom.buttonArea, true);
-    showProgressDialog(true);
     google.script.run
       .withSuccessHandler(onInitialDataReceived)
       .withFailureHandler(error => {
         console.error(error);
-        showProgressDialog(false);
-        confirmAsync("エラー", "処理に失敗しました。<br>時間をおいて再度試すか、先生に連絡してください。<br>詳細: " + error.message);
+        showProgressDialog();
+        confirmAsync("エラー", "処理に失敗しました。\n時間をおいて再度試すか、先生に連絡してください。\n詳細: " + error.message);
       })
       .getInitialData();
   }
@@ -344,31 +349,31 @@
       disableReportButton(true);
       setElementHidden(dom.studentSelectorContainer, true);
       setElementHidden(dom.inputSection, true);
-      setDialogSpinner("【教員モード】生徒一覧取得中・・・");
+      showProgressDialog("【教員モード】生徒一覧取得中・・・");
       setDialogBackdrop(dom.progressDialog, false);
       setButtonForStudent(dom.buttonArea, false);
       google.script.run // 生徒一覧を非同期で取得
         .withSuccessHandler(studentsJSON => {
-          showProgressDialog(false);
+          showProgressDialog();
           setDialogBackdrop(dom.progressDialog, true);
           config.allStudentsData = JSON.parse(studentsJSON) || [];
           showSelector();
         })
         .withFailureHandler(error => {
-          showProgressDialog(false);
+          showProgressDialog();
           setDialogBackdrop(dom.progressDialog, true);
           console.error(error);
-          confirmAsync("エラー", "生徒データの取得に失敗しました。<br>詳細: " + error.message);
+          confirmAsync("エラー", "生徒データの取得に失敗しました。\n詳細: " + error.message);
         })
         .getStudentsList();
     } else if (allData.userRole === 'student') {
       // ===== 生徒モード：入力許可を確認 → 自分の受験データを取得して入力画面を表示 =====
       setButtonForStudent(dom.buttonArea, true);
       setDialogBackdrop(dom.progressDialog, false);
-      setDialogSpinner("受験校データ取得中...");
+      showProgressDialog("受験校データ取得中...");
       config.inputEnable = allData.inputEnable;
       if (config.inputEnable === false) { // APIで値取得後、サーバサイドで文字列をブールに変換
-        showProgressDialog(false);
+        showProgressDialog();
         confirmAsync("情報", "現在、管理者により入力が禁止されています。");
         return;
       }
@@ -379,22 +384,22 @@
       setInputTable(); // 空のテーブルを先に表示
       google.script.run // 受験データを非同期で取得
         .withSuccessHandler(examJSON => {
-          showProgressDialog(false);
+          showProgressDialog();
           setDialogBackdrop(dom.progressDialog, true);
           config.examDataList = JSON.parse(examJSON) || [];
           setInputTable(); // データを反映
         })
         .withFailureHandler(error => {
-          showProgressDialog(false);
+          showProgressDialog();
           setDialogBackdrop(dom.progressDialog, true);
           console.error(error);
-          confirmAsync("エラー", "受験データの取得に失敗しました。<br>詳細: " + error.message);
+          confirmAsync("エラー", "受験データの取得に失敗しました。\n詳細: " + error.message);
         })
         .getExamDataList();
     } else {
       // ===== 学籍データ・職員データのどちらにも未登録 =====
-      showProgressDialog(false);
-      confirmAsync("警告", "入力が許可されていません。<br>管理者に問い合わせてください。");
+      showProgressDialog();
+      confirmAsync("警告", "入力が許可されていません。\n管理者に問い合わせてください。");
       return;
     }
   }
@@ -403,7 +408,7 @@
   // テーブルはイベント委譲で処理するため、再描画しても再登録は不要。
   function setEventListeners() {
     // イベントリスナー:classSelect
-    dom.classSelection.addEventListener('change', handleClassSelect);
+    dom.classSelection.addEventListener('change', handleClassSelect);    
     // イベントリスナー:jukentable全体にリスナーを設定
     const inputTableContainer = dom.inputTableContainer;
     inputTableContainer.addEventListener('click', (event) => {
@@ -643,8 +648,8 @@
     console.error('サーバーデータ取得に失敗:', error);
     // キャッシュをクリア
     clearCache(conf);
-    showProgressDialog(false);
-    confirmAsync("エラー", "大学データの読み込みに失敗しました。<br>ページを再読み込みしてください。<br>詳細: " + error.message);
+    showProgressDialog();
+    confirmAsync("エラー", "大学データの読み込みに失敗しました。\nページを再読み込みしてください。\n詳細: " + error.message);
   }
 
   // 現在のシリアル以外の大学データキャッシュを削除する（大学データ更新後の古いキャッシュ対策）。
@@ -735,18 +740,19 @@
 
   // サーバーから提出状況の集計（受験校数・合格数・進学先）を取得して config.submissionSummary に保存する。成功時 true。
   async function loadSubmissionSummary() {
-    setDialogSpinner(" 提出状況取得中・・・");
-    showProgressDialog(true);
+    showProgressDialog(" 提出状況取得中・・・");
     try {
       const json = await runGoogleScriptWithRetry('getSubmissionSummary');
       config.submissionSummary = JSON.parse(json) || {};
     } catch (error) {
       console.error(error);
-      showProgressDialog(false);
-      await confirmAsync("エラー", "提出状況の取得に失敗しました。<br>詳細: " + error.message);
+      setStatusMessage('');
+      showProgressDialog();
+      await confirmAsync("エラー", "提出状況の取得に失敗しました。\n詳細: " + error.message);
       return false;
     }
-    showProgressDialog(false);
+    setStatusMessage('');
+    showProgressDialog();
     return true;
   }
 
@@ -832,16 +838,15 @@
   //================================================================================
   // 対象の生徒（config.studentMailAddress）の受験データをサーバーから取得する。完了後は onExamDataReceived。
   function getExamDataList() {
-    setDialogSpinner(" 志望校データ取得中・・・");
-    showProgressDialog(true);
+    showProgressDialog(" 志望校データ取得中・・・");
     setSendMessage('');
     status.isItemChanged = false;
     google.script.run
       .withSuccessHandler(onExamDataReceived)
       .withFailureHandler(error => {
         console.error(error);
-        showProgressDialog(false); // くるくるを消す
-        confirmAsync("エラー", "処理に失敗しました。<br>時間をおいて再度試すか、先生に連絡してください。<br>詳細: " + error.message);
+        showProgressDialog(); // くるくるを消す
+        confirmAsync("エラー", "処理に失敗しました。\n時間をおいて再度試すか、先生に連絡してください。\n詳細: " + error.message);
       })
       .getExamDataList(config.studentMailAddress)
   }
@@ -850,7 +855,7 @@
   function onExamDataReceived(strJSON) {
     status.isDeleted = false;
     config.examDataList = JSON.parse(strJSON);
-    showProgressDialog(false);
+    showProgressDialog();
     disableReportButton(false);
     setElementHidden(dom.submissionSection, true);
     setElementHidden(dom.inputSection, false);
@@ -1248,8 +1253,7 @@
 
   // 送信開始時のUI初期化（処理中ダイアログ表示、送信ボタン無効化、発行願ボタン有効化）。
   function initializeSendUI() {
-    setDialogSpinner(" 志望校データ送信中・・・");
-    showProgressDialog(true);
+    showProgressDialog("志望校データ送信中・・・");
     disableSendButton(true);
     disableReportButton(false);
     config.examDataList.length = 0;
@@ -1290,8 +1294,8 @@
   // 送信失敗時の処理。処理中ダイアログを閉じてエラーダイアログを表示する。
   function handleSendError(error) {
     console.error(error);
-    showProgressDialog(false);
-    confirmAsync("エラー", "データの保存に失敗しました。<br>時間をおいて再度試すか、先生に連絡してください。<br>詳細: " + error.message);
+    showProgressDialog();
+    confirmAsync("エラー", "データの保存に失敗しました。\n時間をおいて再度試すか、先生に連絡してください。\n詳細: " + error.message);
   }
 
   // 送信完了後の処理。サーバーが返した最新データで入力テーブルを再描画する。教員は入力画面に留まりボタンが「戻る」になる。
@@ -1305,7 +1309,7 @@
       dom.sendFormButton1.textContent = '送信';
       disableSendButton(true);
     }
-    showProgressDialog(false);
+    showProgressDialog();
     // ----- サーバーから返された最新データで入力テーブルを再描画 -----
     if (strJSON) {
       config.examDataList = JSON.parse(strJSON);
@@ -1326,23 +1330,22 @@
   //================================================================================
   // 「調査書発行願」ボタン：確認後、サーバーの sendPdf を呼んでPDFを作成し、自分宛にメール送信する。時間がかかる。
   async function requestReport() {
-    let result = await confirmAsync("メール送信", config.myMailAddress + "<br>に発行願を送信しますか？");
+    let result = await confirmAsync("メール送信", config.myMailAddress + "\nに発行願を送信しますか？");
     if (!result) return;
-    setDialogSpinner(" 交付願PDF作成中・・・<br>（時間のかかる作業です）");
-    showProgressDialog(true);
+    showProgressDialog(" 交付願PDF作成中・・・\n（時間のかかる作業です）");
     google.script.run
       .withSuccessHandler(onReportCreated)
       .withFailureHandler(error => {
         console.error(error);
-        showProgressDialog(false); // くるくるを消す
-        confirmAsync("エラー", "処理に失敗しました。<br>時間をおいて再度試すか、先生に連絡してください。<br>詳細: " + error.message);
+        showProgressDialog(); // くるくるを消す
+        confirmAsync("エラー", "処理に失敗しました。\n時間をおいて再度試すか、先生に連絡してください。\n詳細: " + error.message);
       })
       .sendPdf(config.studentMailAddress);
   }
 
   // 調査書発行願のメール送信が完了したときの処理（処理中ダイアログを閉じる）。
   function onReportCreated() {
-    showProgressDialog(false);
+    showProgressDialog();
   }
 
 
