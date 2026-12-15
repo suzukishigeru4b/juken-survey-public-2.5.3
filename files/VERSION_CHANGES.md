@@ -12,7 +12,7 @@
   - `getRowsByNumbersApi(sheetName, rowNumbers, lastColLetter, colCount)`（新規）: 指定した行を `batchGet` でまとめて取得（40範囲ずつ分割）
   - `getExamRowsByMailAddr(mailAddr)`（新規）: 受験校DBのB列（メールアドレス）で該当行を特定して取得
   - `getUniversityRowsByCodes(codes)`（新規）: 大学データのA列（コード）で、受験校のコードの行だけを取得
-  - `serialToDate(serial, timeZone)`（新規）: 書式なしで返る日付のシリアル値を、`getValues()` と同じ `Date`（スプレッドシートのタイムゾーンの0時）に戻す。出願締切・試験日・発表日の列（F〜H列）が日付セルの場合も、PDFテンプレートの表示形式が変わらない
+  - `serialToDate(serial, timeZone)`（新規）: 書式なしで返る日付のシリアル値を、`getValues()` と同じ `Date`（スプレッドシートのタイムゾーンの0時）に戻す。入試日・発表日・手続き締切の列（F〜H列）が日付セルの場合も、PDFテンプレートの表示形式が変わらない
   - `fillPdfPage()`: 引数名を `allUniversityData` → `universityRows`（該当行だけの配列）に変更
 - **空の既定シートの削除を廃止**: PDFを `gid` を指定してシートごとに出力しているため、一時スプレッドシートの空の既定シートは、PDFに含まれません。`deleteSheet` の呼び出しを削除しました。
 - **効果（実測の一例）**: 1ページ（21〜24校）で、約11.2〜12.7秒 → 約6.1〜7.2秒。大学データの読込は、約6〜7秒 → 約0.7〜0.8秒になりました。
@@ -22,15 +22,26 @@
 - **`deleteMarkedRows`**: `flush()` を `releaseLock()` の**前**に移動しました。`SpreadsheetApp` による書き込みを確定してから、ロックを解放します。これにより、次にロックを取得した `sendExamData` が、未確定の古い状態を読むおそれがなくなります。
 - **変更しないもの**: `sendPdf`（`UrlFetchApp` で出力する前に、`SpreadsheetApp` の書き込みを確定する必要がある）と、`incrementUniversitySerial`（`SpreadsheetApp` の書き込みの直後に、Sheets API で読む）の `flush()` は必要なので、そのままです。
 
-#### 3. その他
+#### 3. 大学データの列定義の定数化
+- **サーバーサイド（`main.js`）**: `大学データ` シートの列位置を、次の定数にまとめ、ハードコードされていた添字を置き換えました。
+  - `UNIVERSITY_DATA`: `CODE`(0) / `NAME`(1) / `DEADLINE_WEB`(2) / `DEADLINE_WINDOW`(3) / `DEADLINE_POST`(4) / `DAY_EXAM`(5) / `DAY_ANNOUNCE`(6) / `DAY_PROCEDURE`(7)
+  - `UNIVERSITY_HEADER`: 見出し行（`clearUniversityData` と `importUniversityData` の2か所で重複していた配列を1つに集約）
+  - `UNIVERSITY_DATE_COLS`: 日付が入る列（入試日・発表日・手続き締切）
+  - 置き換えた箇所: `fillPdfPage`、`getUniversityRowsByCodes`（列の文字は `getColLetter` で生成）、`createData`、`importUniversityData`、`clearUniversityData`
+- **クライアントサイド（`script.html`）**: `getInitialData()` が `universityStructure`（`UNIVERSITY_DATA`）を返すようにし、クライアントは `arrDef.UNIVERSITY_DATA` として受け取ります（生徒データ・受験データと同じ方式）。大学データの読込（`onUniversityDataReceived`）と大学検索（`searchKeyword`）の `[0]` / `[1]` を、`CODE` / `NAME` に置き換えました。
+- **動作の変更はありません**: `fillPdfPage` が書き込む内容は、変更前後で同一であることを確認しています。
+- **ドキュメントの訂正**: 大学データの F〜H 列を「出願締切・試験日・発表日」と記載していた箇所を、正しい見出し（入試日・発表日・手続き締切）に訂正しました。
+
+#### 4. その他
 - **`warmUpAllCache`**: 完了ダイアログを `try-catch` で囲みました。時間主導トリガーなど、画面（UI）のない実行で `getUi()` が失敗しても、エラーになりません。キャッシュの更新自体は、ダイアログの前に完了しています。
 - **`createLapTimer`**: 1-2章（汎用ヘルパー）に配置しています。
 
-#### 4. 更新時の作業
-- スプレッドシートの設定・データに必要な作業はありません。`main.js` を置き換えてください。
+#### 5. 更新時の作業
+- スプレッドシートの設定・データに必要な作業はありません。`main.js` と `script.html` を置き換えてください（`getInitialData()` の戻り値に `universityStructure` が加わったため、両方を同時に更新します）。
 
-#### 5. 変更されたファイル
+#### 6. 変更されたファイル
 - `main.js`: 上記のサーバーサイド変更、バージョン表記を 2.5.3 に更新
+- `script.html`: 大学データの列定義の受け取りと、添字の定数化
 
 ---
 

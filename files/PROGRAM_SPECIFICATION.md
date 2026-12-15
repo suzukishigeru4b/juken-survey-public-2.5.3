@@ -102,7 +102,7 @@ juken-survey/
 
 | 章 | 内容 |
 |:---|:---|
-| 1-1 | 定数・グローバル変数（`DATA_SHEETS`、列定義、`RESULT_FLAG_VALUE`、`passResultSet`、PDF用定数、`CACHE_TARGET_SHEETS`） |
+| 1-1 | 定数・グローバル変数（`DATA_SHEETS`、列定義（`EXAM_DATA`、`STUDENT_DATA`、`UNIVERSITY_DATA` ほか）、`RESULT_FLAG_VALUE`、`passResultSet`、PDF用定数、`CACHE_TARGET_SHEETS`） |
 | 1-2 | 汎用ヘルパー（`isTrue`、`convertIfDate`、`calculateBaseYear`、`formatBenesseDate`、`getColLetter`、`makeSheetApiRequest`、`createLapTimer`） |
 | 2 | トリガー・エントリポイント（`doGet`、`include`、`onOpen`、`onEdit`、`onChange`、`checkAndUpdateCache`、`incrementUniversitySerial`、`setupTriggers`） |
 | 3-1〜3-4 | クライアント連携関数（初期化、マスタ取得、受験データ操作、PDF作成・メール送信（`createSheetPDF` を含む）） |
@@ -210,6 +210,8 @@ A列に項目名、B列に値を入力します（1行目はヘッダー）。
 | G | 発表日 | PDF の列5に出力 |
 | H | 手続き締切 | PDF の列6に出力 |
 
+各列の位置は、定数 `UNIVERSITY_DATA`（`CODE`、`NAME`、`DEADLINE_WEB`、`DEADLINE_WINDOW`、`DEADLINE_POST`、`DAY_EXAM`、`DAY_ANNOUNCE`、`DAY_PROCEDURE`）で定義されています。見出し行は `UNIVERSITY_HEADER`、日付が入る列（入試日・発表日・手続き締切）は `UNIVERSITY_DATE_COLS` です。
+
 #### 選択肢マスタ（`合否選択肢` / `受験形態選択肢`）
 
 A列に選択肢を縦に並べます（1行目はヘッダー、2行目以降が選択肢）。保存時のバリデーションでも許可リストとして使用されます。
@@ -290,9 +292,12 @@ erDiagram
 | `STUDENT_DATA` | `MAIL_ADDR:0, GRADE:1, CLASS:2, NUMBER:3, NAME:4, REG_COUNT:5`（`REG_COUNT` は列位置の定義のみで、アプリでは使用しない） |
 | `TEACHER_DATA` | `MAIL_ADDR:0, NAME:1` |
 | `GOUHI_DATA` | `RESULT:0, RESULT_FLAG:1`（`合否選択肢` の列位置） |
+| `UNIVERSITY_DATA` | `CODE:0, NAME:1, DEADLINE_WEB:2, DEADLINE_WINDOW:3, DEADLINE_POST:4, DAY_EXAM:5, DAY_ANNOUNCE:6, DAY_PROCEDURE:7`（`大学データ` の列位置。列数は `DATA_SHEETS.DAIGAKU.COLS` と一致させる） |
+| `UNIVERSITY_HEADER` | `大学データ` の見出し行（`UNIVERSITY_DATA` の列順。クリア・インポート時に使用） |
+| `UNIVERSITY_DATE_COLS` | 日付が入る列（`DAY_EXAM`、`DAY_ANNOUNCE`、`DAY_PROCEDURE`）。書式なしの値で数値になる日付を `Date` に戻す対象 |
 | `BENESSE_DATA` | Benesse CSV の列位置（インポート用） |
 
-`EXAM_DATA` と `STUDENT_DATA` は `getInitialData()` でクライアントにも渡されます。
+`EXAM_DATA`、`STUDENT_DATA`、`UNIVERSITY_DATA` は `getInitialData()` でクライアントにも渡されます。
 
 #### グローバル変数
 
@@ -441,7 +446,7 @@ sequenceDiagram
 | `headerTitle` | ページタイトル |
 | `inputEnable` | 生徒: 設定の入力許可 / 教員: 常に `true` / ゲスト: `false` |
 | `myMailAddress`, `userRole` | ログインユーザー情報 |
-| `studentStructure`, `examStructure` | `STUDENT_DATA` / `EXAM_DATA`（ゲストは空） |
+| `studentStructure`, `examStructure`, `universityStructure` | `STUDENT_DATA` / `EXAM_DATA` / `UNIVERSITY_DATA`（ゲストは空） |
 | `examMaxCount` | 最大登録件数 |
 | `examTypeOptions`, `resultOptions` | 選択肢（ヘッダー行を除いた配列）。`resultOptions` は `合否選択肢` のA列のみで、フラグは送らない |
 | `studentData` | 生徒ロール時: 自分の学籍データ **1行（1次元配列）** |
@@ -633,7 +638,7 @@ PDFテンプレートの1シート（1ページ分）に、番号（2ページ�
 | `getRowsByNumbersApi(sheetName, rowNumbers, lastColLetter, colCount)` | 指定した行番号（1始まり）の行を `Values.batchGet` でまとめて取得（40範囲ずつ分割）。末尾の空セルは API が省略するため、`colCount` まで補完する |
 | `serialToDate(serial, timeZone)` | 日付のシリアル値（1899-12-30 からの日数）を、スプレッドシートのタイムゾーンの0時の `Date` に変換。`getValues()` が返す日付セルと同じ値にするため |
 | `getExamRowsByMailAddr(mailAddr)` | 受験校DBのB列で該当行を特定し、その行だけを取得（論理削除の行を含む）。`{ rows, scanned }` を返す |
-| `getUniversityRowsByCodes(codes)` | 大学データのA列で、指定した大学コードの行（重複時は最初の行）だけを取得。出願締切・試験日・発表日（F〜H列）の数値は `Date` に戻す。`{ rows, scanned }` を返す |
+| `getUniversityRowsByCodes(codes)` | 大学データのA列で、指定した大学コードの行（重複時は最初の行）だけを取得。日付列（`UNIVERSITY_DATE_COLS`: 入試日・発表日・手続き締切、F〜H列）の数値は `Date` に戻す。`{ rows, scanned }` を返す |
 | `warmUpCache(sheetName)` | 指定シートを再取得してキャッシュを強制更新。保存に失敗した場合は `エラーログ` にも記録 |
 | `putCacheSafe(cache, key, data, ttlSec)` | `cache.put` を `try-catch` で保護して保存（既定6時間）。失敗時は `console.warn` を出し、古い値が残らないよう該当キーを `remove` して `false` を返す |
 | `warmUpAllCache()` | 設定 / 職員 / 学籍 / 合否選択肢 / 受験形態選択肢 を一括更新 |
@@ -734,7 +739,7 @@ function logErrorToSheet(type, message, detail) {
 
 | 変数 | 内容 |
 |:---|:---|
-| `arrDef` | `STUDENT_DATA` / `EXAM_DATA` の列定義（`getInitialData` で受領） |
+| `arrDef` | `STUDENT_DATA` / `EXAM_DATA` / `UNIVERSITY_DATA`（検索用の `CODE`・`NAME`）の列定義（`getInitialData` で受領） |
 | `config` | `myMailAddress`, `userRole`, `inputEnable`, `studentMailAddress`, `examMaxInputCount`, `examTypeOptions`, `resultOptions`, `teacherData`, `allStudentsData`, `currentStudentData`, `examDataList`, `universityCodeList`, `universityCodeSerial`, `submissionSummary`（`getSubmissionSummary` の戻り値。メール → `[受験校数, 合格数, 進学先名]`） |
 | `dom` | ID を持つ要素のキャッシュ（`cacheDomElements` が `querySelectorAll('[id]')` で自動登録） |
 | `status` | `isItemChanged`（未保存の変更）, `isDeleted`, `isUniversityCodeLoading` |
