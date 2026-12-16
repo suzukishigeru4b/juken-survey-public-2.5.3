@@ -1,6 +1,6 @@
 # プログラム仕様書
 
-[![Version](https://img.shields.io/badge/version-2.5.3-blue.svg)](./VERSION_CHANGES.md)
+[![Version](https://img.shields.io/badge/version-2.6.0-blue.svg)](./VERSION_CHANGES.md)
 [![Platform](https://img.shields.io/badge/platform-Google%20Apps%20Script-4285F4.svg)](https://developers.google.com/apps-script)
 [![For](https://img.shields.io/badge/対象-開発者-red.svg)](#)
 
@@ -83,15 +83,17 @@ juken-survey/
 ├── index.html           # メイン画面レイアウト
 ├── css.html             # スタイルシート (CSS)
 ├── script.html          # クライアントサイド処理
+├── dialog.html          # Benesse CSVインポート用ダイアログ
 └── appsscript.json      # マニフェストファイル
 ```
 
 | ファイル | 役割 | 備考 |
 |:---|:---|:---|
 | `main.js` | サーバーサイド処理 | API, DB操作, キャッシュ, トリガー, メール送信, エラーログ |
-| `index.html` | メイン画面レイアウト | HTML構造, ダイアログ, 行テンプレート（`<?!= include() ?>` で css/script を取り込み） |
+| `index.html` | メイン画面レイアウト | HTML構造, ダイアログ, 行テンプレート（`<?!= includeFile_() ?>` で css/script を取り込み） |
 | `css.html` | スタイルシート | CSS変数, ダークモード, レスポンシブ対応 |
 | `script.html` | クライアントサイド処理 | UI操作, 非同期通信, リトライ, 大学データのキャッシュ |
+| `dialog.html` | Benesse CSVインポート用ダイアログ | スプレッドシート上のモーダルダイアログ。CSV選択、文字コードの自動判定（UTF-16 の BOM → UTF-8 → Shift_JIS）、`google.script.run.importBenesseCsv` の呼び出し、完了・エラーの表示 |
 | `appsscript.json` | プロジェクト設定 | マニフェストファイル |
 
 ### ソースコードの構成
@@ -102,14 +104,14 @@ juken-survey/
 
 | 章 | 内容 |
 |:---|:---|
-| 1-1 | 定数・グローバル変数（`DATA_SHEETS`、列定義（`EXAM_DATA`、`STUDENT_DATA`、`UNIVERSITY_DATA` ほか）、`RESULT_FLAG_VALUE`、`passResultSet`、PDF用定数、`CACHE_TARGET_SHEETS`） |
-| 1-2 | 汎用ヘルパー（`isTrue`、`convertIfDate`、`calculateBaseYear`、`formatBenesseDate`、`getColLetter`、`makeSheetApiRequest`、`createLapTimer`） |
-| 2 | トリガー・エントリポイント（`doGet`、`include`、`onOpen`、`onEdit`、`onChange`、`checkAndUpdateCache`、`incrementUniversitySerial`、`setupTriggers`） |
-| 3-1〜3-4 | クライアント連携関数（初期化、マスタ取得、受験データ操作、PDF作成・メール送信（`createSheetPDF` を含む）） |
-| 4 | 設定・権限・バリデーション（`getSettings`、`getPassResultSet`、`isTeacherUser`、`isValidUser`、`validateInputData`） |
-| 5 | データアクセス・キャッシュ（`putCacheSafe`、`getBatchSheetDataWithCache`、`getSheetDataApiWithCache`、`getExamRowsByMailAddr`、`getUniversityRowsByCodes`、`warmUpCache` ほか） |
-| 6 | 管理者・メンテナンス用関数（校内DB用データ生成、削除レコード処理、大学データインポート） |
-| 7 | エラーログ（`logErrorToSheet`） |
+| 1-1 | 定数・グローバル変数（`DATA_SHEETS` を先頭に、列定義をシートの順に並べる。列定義（`EXAM_DATA`、`STUDENT_DATA`、`UNIVERSITY_DATA` ほか）、`RESULT_FLAG_VALUE`、`passResultSet`、PDF用定数、`CACHE_TARGET_SHEETS`） |
+| 1-2 | 汎用ヘルパー（`isTrue`、`convertIfDate_`、`calculateBaseYear_`、`formatBenesseDate_`、`getColLetter_`、`makeSheetApiRequest_`、`createLapTimer_`） |
+| 2 | トリガー・エントリポイント（`doGet`、`includeFile_`、`onOpen`、`onEdit_`、`onChange_`、`checkAndUpdateCache_`、`incrementUniversitySerial_`、`setupTriggers_`） |
+| 3-1〜3-4 | クライアント連携関数（初期化、マスタ取得、受験データ操作、PDF作成・メール送信（`createSheetPDF_` を含む）） |
+| 4 | 設定・権限・バリデーション（`getSettings_`、`getPassResultSet_`、`isTeacherUser_`、`isValidUser_`、`validateInputData_`） |
+| 5 | データアクセス・キャッシュ（`putCacheSafe_`、`getBatchSheetDataWithCache_`、`getSheetDataApiWithCache_`、`getExamRowsByMailAddr_`、`getUniversityRowsByCodes_`、`warmUpCache_` ほか） |
+| 6 | 管理者・メンテナンス用関数（校内DB用データ生成、削除レコード処理、大学データインポート（`importUniversityData_`、`importBenesseCsv`）） |
+| 7 | エラーログ（`logErrorToSheet_`） |
 
 **`script.html`（クライアントサイド）**
 
@@ -126,6 +128,19 @@ juken-survey/
 | 9 | 受験データの送信（保存） |
 | 10 | 調査書発行願（PDFメール送信） |
 | 11 | 起動（`window.onload`） |
+
+### 関数の公開範囲
+
+Apps Script では、名前の末尾が `_` の関数は非公開となり、クライアントから `google.script.run` で呼び出せません。内部処理の関数は、すべて末尾に `_` を付けた非公開関数とし、クライアントから呼べる関数だけを公開しています。
+
+| 区分 | 関数 |
+|:---|:---|
+| 公開：クライアントから呼ぶ | `getInitialData`、`getStudentsList`、`getExamDataList`、`getUniversityDataList`、`getSubmissionSummary`、`sendExamData`、`sendPdf` |
+| 公開：ダイアログから呼ぶ | `importBenesseCsv`（`dialog.html` から呼ぶ。管理者メニューの操作の一部） |
+| 公開：入口 | `doGet`、`onOpen`（単純トリガーのため、名前を変えられない） |
+| 非公開（末尾が `_`） | 内部ヘルパー、管理者メニューの処理（`createData_` ほか）、インストール型トリガーのハンドラ（`onEdit_`、`onChange_`、`warmUpAllCache_`、`deleteMarkedRows_`）、HTMLの取り込み（`includeFile_`） |
+
+クライアントから呼ぶ7つの関数は、実行ユーザーの権限チェック（`isValidUser_` / `isTeacherUser_`）を行います。`importBenesseCsv` は、サーバー側での権限チェックを行っていません。関数を追加するときは、クライアントから呼ぶものだけを公開し、それ以外は末尾に `_` を付けてください。
 
 ---
 
@@ -173,16 +188,16 @@ A列に項目名、B列に値を入力します（1行目はヘッダー）。
 
 | 行 | キー (A列) | 値 (B列) | 説明 |
 |:---:|:---|:---|:---|
-| 2 | ページタイトル | String | ブラウザのタイトルバー・ヘッダーに表示。メール件名にも使用 |
+| 2 | ページタイトル | String | ブラウザのタイトルバー・ヘッダーに表示。メール件名が空欄のときは、メールの件名にも使用 |
 | 3 | 最大登録件数 | Number | 生徒1人あたりの最大登録数。PDFは30校ごとに別ページになり、上限は `PDF_ROWS_PER_PAGE × PDF_MAX_PAGES` = **150** |
 | 4 | 入力許可 | Boolean | `TRUE` で入力可、`FALSE` で生徒の入力を禁止（教員は対象外） |
 | 5 | 大学データSig | Number | 大学データのシリアル番号（**自動更新**。手動編集不要） |
 | 6 | メール送信者名 | String | `sendPdf` の送信者名。空欄のときは `管理者` |
-| 7 | メール件名 | String | 読み込まれるが現行の `sendPdf` では未使用（8章参照） |
+| 7 | メール件名 | String | `sendPdf` のメールの件名（`{メール件名}-{氏名}`）。空欄のときはページタイトル |
 | 8 | メール本文 | String | 調査書発行願メールの本文 |
 
 > [!IMPORTANT]
-> `getSettings()` は行位置（2〜8行目）で値を読みます。v2.5.0 から更新する場合は、6行目に「メール送信者名」の行を **挿入** してください。
+> `getSettings_()` は行位置（2〜8行目）で値を読みます。v2.5.0 から更新する場合は、6行目に「メール送信者名」の行を **挿入** してください。
 
 #### 受験校DB (`JUKEN_DB`)
 
@@ -223,13 +238,13 @@ A列に選択肢を縦に並べます（1行目はヘッダー、2行目以降�
 | A | 合否（選択肢） | String | プルダウンの表示文字列。受験校DBのG列相当（`EXAM_DATA.GOUHI`）にこの文字列が保存される |
 | B | 合否フラグ | String/Number | `1` = 合格 / `2` = 不合格。空欄・その他の値は集計対象外 |
 
-- 一覧の合格数は、フラグが `1` の行の A列値を `Set`（`passResultSet`）にまとめ、受験校DBの合否がその `Set` に含まれる件数として算出されます（`getPassResultSet()`）。
+- 一覧の合格数は、フラグが `1` の行の A列値を `Set`（`passResultSet`）にまとめ、受験校DBの合否がその `Set` に含まれる件数として算出されます（`getPassResultSet_()`）。
 - フラグが `1` の行は複数あってもかまいません。比較は `String(値).trim() === '1'`（半角）で行います。
 - `受験形態選択肢` は従来どおりA列のみです。
 
 #### 校内DB用 (`KOUNAI_DB`)
 
-`createData()` が出力します。列: 学年 / クラス / 出席番号 / 氏名 / 大学コード / 大学学部学科名 / 試験形態 / 合否 / 進学
+`createData_()` が出力します。列: 学年 / クラス / 出席番号 / 氏名 / 大学コード / 大学学部学科名 / 試験形態 / 合否 / 進学
 
 #### エラーログ (`ERROR_LOG`)
 
@@ -292,8 +307,8 @@ erDiagram
 | `STUDENT_DATA` | `MAIL_ADDR:0, GRADE:1, CLASS:2, NUMBER:3, NAME:4, REG_COUNT:5`（`REG_COUNT` は列位置の定義のみで、アプリでは使用しない） |
 | `TEACHER_DATA` | `MAIL_ADDR:0, NAME:1` |
 | `GOUHI_DATA` | `RESULT:0, RESULT_FLAG:1`（`合否選択肢` の列位置） |
-| `UNIVERSITY_DATA` | `CODE:0, NAME:1, DEADLINE_WEB:2, DEADLINE_WINDOW:3, DEADLINE_POST:4, DAY_EXAM:5, DAY_ANNOUNCE:6, DAY_PROCEDURE:7`（`大学データ` の列位置。列数は `DATA_SHEETS.DAIGAKU.COLS` と一致させる） |
-| `UNIVERSITY_HEADER` | `大学データ` の見出し行（`UNIVERSITY_DATA` の列順。クリア・インポート時に使用） |
+| `UNIVERSITY_DATA` | `CODE:0, NAME:1, DEADLINE_WEB:2, DEADLINE_WINDOW:3, DEADLINE_POST:4, DAY_EXAM:5, DAY_ANNOUNCE:6, DAY_PROCEDURE:7`（`大学データ` の列位置。`DATA_SHEETS.DAIGAKU.COLS` は `UNIVERSITY_HEADER.length`、`DAIGAKU_SEARCH.COLS` は `NAME + 1` から求める。`DATA_SHEETS` を先頭に置くため、getter で参照時に評価する） |
+| `UNIVERSITY_HEADER` | `大学データ` の見出し行（`UNIVERSITY_DATA` の列順。クリア・インポート時に使用。列を増減するときは `UNIVERSITY_DATA` と同時に直す） |
 | `UNIVERSITY_DATE_COLS` | 日付が入る列（`DAY_EXAM`、`DAY_ANNOUNCE`、`DAY_PROCEDURE`）。書式なしの値で数値になる日付を `Date` に戻す対象 |
 | `BENESSE_DATA` | Benesse CSV の列位置（インポート用） |
 
@@ -304,7 +319,7 @@ erDiagram
 | 変数 | 内容 |
 |:---|:---|
 | `RESULT_FLAG_VALUE` | 合否フラグの値。`{ PASS: '1', FAIL: '2' }`（現在、集計に使うのは `PASS` のみ） |
-| `passResultSet` | 合格扱いの合否名の `Set`。初期値 `null`。`getPassResultSet()` が初回に構築して保持する（**遅延初期化**） |
+| `passResultSet` | 合格扱いの合否名の `Set`。初期値 `null`。`getPassResultSet_()` が初回に構築して保持する（**遅延初期化**） |
 
 > [!NOTE]
 > GAS ではグローバル変数が実行（リクエスト）ごとに再評価されます。トップレベルでシートを読むと `doGet` などの毎回の実行でも API を呼んでしまうため、集計が必要な関数の中で初めて構築しています。以前の固定文字列 `PASS_RESULT_LABEL`（`'合格'`）は廃止しました。
@@ -315,21 +330,21 @@ erDiagram
 |:---|:---|:---|
 | `PDF_ROWS_PER_PAGE` | `30` | テンプレートの1ページあたりの受験校行数（`A11:F40`） |
 | `PDF_MAX_PAGES` | `5` | 1回で出力できる最大ページ数（= 150校）。超えるとエラー |
-| `PDF_NUMBER_COL` | `null` | 2ページ目以降で番号を振り直す列番号（1始まり）。`null` のときは `findPdfNumberCol()` で自動検出 |
+| `PDF_NUMBER_COL` | `null` | 2ページ目以降で番号を振り直す列番号（1始まり）。`null` のときは `findPdfNumberCol_()` で自動検出 |
 
 #### ヘルパー関数
 
 | 関数 | 説明 |
 |:---|:---|
 | `isTrue(val)` | Sheets API は真偽値も文字列で返すため、`String(val).toUpperCase() === 'TRUE'` で判定 |
-| `getColLetter(n)` | 列番号を列文字へ変換（`1→A`, `27→AA` など複数文字に対応） |
-| `makeSheetApiRequest(sheetDef)` | `DATA_SHEETS` の定義から `{ id, range }` を生成。`COLS>0` なら `'シート名'!A:X` |
-| `createLapTimer(label)` | 処理時間の計測用。`lap(工程名)` で前回からの経過ミリ秒を記録し、`report()` で `[label] 合計 …ms \| 工程=…ms \| …` の1行をログへ出力する。現在は `sendPdf` で使用 |
-| `calculateBaseYear(date)` | Benesse インポート用の基準年度。4月〜12月は当年、1月〜3月は前年 |
-| `formatBenesseDate(mmdd, baseYear)` | `MMDD` を `yyyy/M/d` へ変換。4〜12月は基準年、1〜3月は基準年+1。`"0000"` や4桁以外は空文字 |
-| `convertIfDate(data, format)` | Date 型の場合のみ指定書式の文字列へ変換（PDF の差し込み用） |
-| `createSheetPDF(ssName, ssID, sheetID, portrait)` | 指定シート（`gid`）を PDF 化して Blob を返す。HTTP が 200 以外のときは、ステータスと応答の一部を含むエラーを throw |
-| `include(filename)` | HTML テンプレートからの部分ファイル取り込み |
+| `getColLetter_(n)` | 列番号を列文字へ変換（`1→A`, `27→AA` など複数文字に対応） |
+| `makeSheetApiRequest_(sheetDef)` | `DATA_SHEETS` の定義から `{ id, range }` を生成。`COLS>0` なら `'シート名'!A:X` |
+| `createLapTimer_(label)` | 処理時間の計測用。`lap(工程名)` で前回からの経過ミリ秒を記録し、`report()` で `[label] 合計 …ms \| 工程=…ms \| …` の1行をログへ出力する。現在は `sendPdf` で使用 |
+| `calculateBaseYear_(date)` | Benesse インポート用の基準年度。4月〜12月は当年、1月〜3月は前年 |
+| `formatBenesseDate_(mmdd, baseYear)` | `MMDD` を `yyyy/M/d` へ変換。4〜12月は基準年、1〜3月は基準年+1。`"0000"` や4桁以外は空文字 |
+| `convertIfDate_(data, format)` | Date 型の場合のみ指定書式の文字列へ変換（PDF の差し込み用） |
+| `createSheetPDF_(ssName, ssID, sheetID, portrait)` | 指定シート（`gid`）を PDF 化して Blob を返す。HTTP が 200 以外のときは、ステータスと応答の一部を含むエラーを throw |
+| `includeFile_(filename)` | HTML テンプレートからの部分ファイル取り込み |
 
 ---
 
@@ -339,7 +354,7 @@ erDiagram
 
 ```javascript
 function doGet(e) {
-  const settings = getSettings();
+  const settings = getSettings_();
   const htmlTemplate = HtmlService.createTemplateFromFile('index');
   const html = htmlTemplate.evaluate();
   html.setTitle(settings.pageTitle);
@@ -359,39 +374,39 @@ function doGet(e) {
 
 | メニュー項目 | 関数 | 説明 |
 |:---|:---|:---|
-| 校内DB用データ生成 | `createData` | 校内DB用シートを再生成 |
-| 削除レコード完全削除 | `queryDeleteMarkedRows` | 確認ダイアログ後に `deleteMarkedRows` を実行 |
-| Bennese大学データインポート | `importUniversityData` | 表示中のシートを Benesse データとして取り込み |
-| 大学データクリア | `clearUniversityData` | 大学データを消去（ヘッダーのみ残す） |
-| 全キャッシュ更新 | `warmUpAllCache` | サーバーキャッシュを一括更新 |
-| キャッシュ更新トリガー設定 | `setupTriggers` | 下記トリガーを一括設定 |
+| 校内DB用データ生成 | `createData_` | 校内DB用シートを再生成 |
+| 削除レコード完全削除 | `queryDeleteMarkedRows_` | 確認ダイアログ後に `deleteMarkedRows_` を実行 |
+| Bennese大学データインポート | `importUniversityData_` | CSV選択ダイアログ（`dialog.html`）を表示。選択されたCSVは `importBenesseCsv` で取り込む |
+| 大学データクリア | `clearUniversityData_` | 大学データを消去（ヘッダーのみ残す） |
+| 全キャッシュ更新 | `warmUpAllCache_` | サーバーキャッシュを一括更新 |
+| キャッシュ更新トリガー設定 | `setupTriggers_` | 下記トリガーを一括設定。旧名（末尾が `_` でない `onEdit` / `onChange` / `warmUpAllCache` / `deleteMarkedRows`）で登録済みのトリガーも削除する |
 
-#### トリガー（`setupTriggers`）
+#### トリガー（`setupTriggers_`）
 
-実行すると、既存の `onEdit` / `onChange` / `warmUpAllCache` / `deleteMarkedRows` のトリガーを削除した上で、以下を再作成します。
+実行すると、既存の `onEdit_` / `onChange_` / `warmUpAllCache_` / `deleteMarkedRows_` のトリガーを削除した上で、以下を再作成します。
 
 | ハンドラ | 種別 | 契機 | 役割 |
 |:---|:---|:---|:---|
-| `onEdit` | インストーラブル | スプレッドシート編集時 | 対象シート編集時にキャッシュ更新 |
-| `onChange` | インストーラブル | スプレッドシート変更時 | 同上（構造変更も含む） |
-| `warmUpAllCache` | 時間主導 | **3時間ごと** | キャッシュの定期更新（TTL 6時間の切れ防止） |
-| `deleteMarkedRows` | 時間主導 | **3時間ごと** | 論理削除レコードの物理削除（確認なし） |
+| `onEdit_` | インストーラブル | スプレッドシート編集時 | 対象シート編集時にキャッシュ更新 |
+| `onChange_` | インストーラブル | スプレッドシート変更時 | 同上（構造変更も含む） |
+| `warmUpAllCache_` | 時間主導 | **3時間ごと** | キャッシュの定期更新（TTL 6時間の切れ防止） |
+| `deleteMarkedRows_` | 時間主導 | **3時間ごと** | 論理削除レコードの物理削除（確認なし） |
 
 > [!IMPORTANT]
-> `deleteMarkedRows` は定期的に自動実行されるため、アプリ上で「削除」して送信したレコードは、最大3時間程度で `受験校DB` から物理的に消えます。
+> `deleteMarkedRows_` は定期的に自動実行されるため、アプリ上で「削除」して送信したレコードは、最大3時間程度で `受験校DB` から物理的に消えます。
 
 > [!NOTE]
-> `onEdit` / `onChange` は先頭で `e.authMode !== ScriptApp.AuthMode.FULL` を判定し、単純トリガー（権限制限あり・Sheets API 使用不可）として呼ばれた場合は処理せず終了します。キャッシュ更新はインストーラブルトリガー経由でのみ動作します。
+> `onEdit_` / `onChange_` は先頭で `e.authMode !== ScriptApp.AuthMode.FULL` を判定し、単純トリガー（権限制限あり・Sheets API 使用不可）として呼ばれた場合は処理せず終了します。キャッシュ更新はインストーラブルトリガー経由でのみ動作します。
 
-#### キャッシュ更新の判定（`checkAndUpdateCache`）
+#### キャッシュ更新の判定（`checkAndUpdateCache_`）
 
 ```mermaid
 flowchart TD
-    A["onEdit / onChange<br/>編集されたシート名"] --> B{"CACHE_TARGET_SHEETS<br/>に含まれる?"}
-    B -->|Yes| C["warmUpCache(シート名)"]
+    A["onEdit_ / onChange_<br/>編集されたシート名"] --> B{"CACHE_TARGET_SHEETS<br/>に含まれる?"}
+    B -->|Yes| C["warmUpCache_(シート名)"]
     B -->|No| D{"大学データ<br/>シート?"}
     C --> D
-    D -->|Yes| E["incrementUniversitySerial()"]
+    D -->|Yes| E["incrementUniversitySerial_()"]
     D -->|No| F[終了]
     E --> F
 ```
@@ -399,11 +414,11 @@ flowchart TD
 | 項目 | 内容 |
 |:---|:---|
 | `CACHE_TARGET_SHEETS` | 設定 / 合否選択肢 / 受験形態選択肢 / 職員データ / 学籍データ |
-| 失敗時 | `logErrorToSheet` に記録して継続 |
+| 失敗時 | `logErrorToSheet_` に記録して継続 |
 
-#### `incrementUniversitySerial()`
+#### `incrementUniversitySerial_()`
 
-設定シート `B5`（大学データSig）を +1 し、`flush` 後に設定シートのキャッシュを更新して新しいシリアルを返します。クライアントはこの値を大学データのキャッシュキーに含めるため、**大学データの変更が全クライアントのキャッシュ無効化につながります**。呼び出し元は `checkAndUpdateCache`（大学データ編集時）と `importUniversityData`（インポート完了時）です。
+設定シート `B5`（大学データSig）を +1 し、`flush` 後に設定シートのキャッシュを更新して新しいシリアルを返します。クライアントはこの値を大学データのキャッシュキーに含めるため、**大学データの変更が全クライアントのキャッシュ無効化につながります**。呼び出し元は `checkAndUpdateCache_`（大学データ編集時）と `importUniversityData_`（インポート完了時）です。
 
 ---
 
@@ -435,9 +450,9 @@ sequenceDiagram
 
 | 項目 | 内容 |
 |:---|:---|
-| **取得対象** | 受験形態選択肢 / 合否選択肢 / 学籍データ / 職員データ / 設定（`getBatchSheetDataWithCache`） |
+| **取得対象** | 受験形態選択肢 / 合否選択肢 / 学籍データ / 職員データ / 設定（`getBatchSheetDataWithCache_`） |
 | **ロール判定** | 学籍データに存在 → `student`、なければ職員データに存在 → `teacher`、どちらにもなければ `''`（ゲスト）。**両方に登録されている場合は生徒が優先** |
-| **エラー時** | `logErrorToSheet` に記録し、`作成者に連絡してください。` を throw |
+| **エラー時** | `logErrorToSheet_` に記録し、`作成者に連絡してください。` を throw |
 
 **レスポンスの主なフィールド:**
 
@@ -456,7 +471,7 @@ sequenceDiagram
 
 #### `getStudentsList()`
 
-教員モード用。学籍データ全件を `getSheetDataApiWithCache` で取得し、**ヘッダー行を除いた** 2次元配列を JSON 文字列で返します。`isTeacherUser()` でなければ `権限がありません。教員アカウントでアクセスしてください。` を throw します。
+教員モード用。学籍データ全件を `getSheetDataApiWithCache_` で取得し、**ヘッダー行を除いた** 2次元配列を JSON 文字列で返します。`isTeacherUser_()` でなければ `権限がありません。教員アカウントでアクセスしてください。` を throw します。
 
 #### `getUniversityDataList()`
 
@@ -464,7 +479,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    A["getSheetDataApi<br/>DAIGAKU_SEARCH A:B"] --> B["ヘッダー除去 slice 1"]
+    A["getSheetDataApi_<br/>DAIGAKU_SEARCH A:B"] --> B["ヘッダー除去 slice 1"]
     B --> C[JSON.stringify]
     C --> D[Utilities.gzip]
     D --> E[Base64エンコード]
@@ -493,7 +508,7 @@ flowchart LR
 | **フィルタ** | メールアドレス一致、かつ削除フラグが `TRUE` でない行 |
 | **戻り値** | **ヘッダー行を含まない** 2次元配列の JSON 文字列（`DEL_FLAG` / `SHINGAKU` は文字列のまま） |
 | **並び順** | シート上の行順 |
-| **権限** | `isValidUser(mailAddr)`（本人、または教員）でなければ `不正なアクセスです。他人の受験データは閲覧できません。` を throw |
+| **権限** | `isValidUser_(mailAddr)`（本人、または教員）でなければ `不正なアクセスです。他人の受験データは閲覧できません。` を throw |
 
 #### `getSubmissionSummary()`
 
@@ -501,14 +516,14 @@ flowchart LR
 
 | 項目 | 内容 |
 |:---|:---|
-| **権限** | `isTeacherUser` でなければ `権限がありません。` を throw（教員のみ実行可） |
+| **権限** | `isTeacherUser_` でなければ `権限がありません。` を throw（教員のみ実行可） |
 | **取得方法** | `Sheets.Spreadsheets.Values.get` で `受験校DB` を全件取得（サーバーキャッシュは使わず、常に最新） |
 | **除外** | ヘッダー行、削除フラグが `TRUE` の行、メールアドレスが空の行 |
 | **戻り値** | `{ "メールアドレス": [受験校数, 合格数, "進学先名"], ... }`。受験データがない生徒はキー自体が存在しない（クライアントは `[0, 0, '']` として扱う） |
 | **受験校数** | 対象行の件数 |
-| **合格数** | 合否が `getPassResultSet()` の `Set` に含まれる行の件数（`合否選択肢` B列のフラグが `1` の合否名） |
+| **合格数** | 合否が `getPassResultSet_()` の `Set` に含まれる行の件数（`合否選択肢` B列のフラグが `1` の合否名） |
 | **進学先** | 進学列が `TRUE` の行の大学名。複数ある場合は最後に走査した行 |
-| **エラー処理** | `logErrorToSheet` に記録。権限エラーはメッセージをそのまま、それ以外は汎用メッセージで throw |
+| **エラー処理** | `logErrorToSheet_` に記録。権限エラーはメッセージをそのまま、それ以外は汎用メッセージで throw |
 
 ---
 
@@ -523,12 +538,12 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    A[データ受信] --> B{"権限チェック<br/>isValidUser"}
+    A[データ受信] --> B{"権限チェック<br/>isValidUser_"}
     B -->|NG| X[エラー]
     B -->|OK| B2{"入力期間チェック<br/>教員以外は入力許可 TRUE"}
     B2 -->|NG| X
     B2 -->|OK| B3["大学コードが空の行を除外"]
-    B3 --> C{"バリデーション<br/>validateInputData"}
+    B3 --> C{"バリデーション<br/>validateInputData_"}
     C -->|NG| X
     C -->|OK| D["ドキュメントロック取得<br/>tryLock 10秒"]
     D -->|失敗| X
@@ -550,13 +565,13 @@ flowchart TD
 | 機能 | 説明 |
 |:---|:---|
 | **排他制御** | `LockService.getDocumentLock()` / 待機最大10秒。取得失敗時は「他のユーザーが編集中です…」 |
-| **権限・入力期間** | `isValidUser(mailAddr)` でなければ `保存権限がありません。不正なアクセスの可能性があります。`。教員以外は、`設定` の「入力許可」が `TRUE` でなければ `現在は入力期間外のため、データを保存できません。` |
+| **権限・入力期間** | `isValidUser_(mailAddr)` でなければ `保存権限がありません。不正なアクセスの可能性があります。`。教員以外は、`設定` の「入力許可」が `TRUE` でなければ `現在は入力期間外のため、データを保存できません。` |
 | **大学コードが空の行** | 登録対象外。保存せず、件数上限の検証にも含めない（読み込み直後に除外） |
 | **バリデーション** | 件数上限、合否・受験形態が選択肢マスタに存在するか（マスタはキャッシュ経由） |
 | **削除方式** | 論理削除（行は残し、A〜C列に更新日時・メール・`TRUE` を書き込む） |
 | **リトライ** | サーバー側にはなし。クライアントの `runGoogleScriptWithRetry` が担当 |
 | **表示順** | 既存行はシート上の位置を維持。新規追加分は末尾に追加される |
-| **エラー処理** | `logErrorToSheet` に記録。権限エラー・ロック競合はメッセージをそのまま、それ以外は汎用メッセージで throw |
+| **エラー処理** | `logErrorToSheet_` に記録。権限エラー・ロック競合はメッセージをそのまま、それ以外は汎用メッセージで throw |
 
 ---
 
@@ -575,13 +590,13 @@ sequenceDiagram
     participant M as Gmail
 
     C->>S: sendPdf(mailAddr)
-    S->>S: isValidUser / 学籍データ取得
+    S->>S: isValidUser_ / 学籍データ取得
     S->>SS: 受験校DB（対象の生徒の行）・大学データ（受験校のコードの行）を Sheets API で取得
     S->>S: ページ数の算出
     S->>SS: 一時スプレッドシート作成
     loop ページ数分
         S->>SS: テンプレートシートをコピー（p1, p2, ...）
-        S->>SS: fillPdfPage（番号・日時・生徒情報・受験データを埋め込み）
+        S->>SS: fillPdfPage_（番号・日時・生徒情報・受験データを埋め込み）
     end
     S->>SS: flush（書き込みを確定）
     loop ページ数分
@@ -595,33 +610,33 @@ sequenceDiagram
 
 | 項目 | 内容 |
 |:---|:---|
-| 権限 | `isValidUser(mailAddr)`（本人、または教員）。他人のPDFは `不正なアクセスです。他人のPDFは発行できません。` |
+| 権限 | `isValidUser_(mailAddr)`（本人、または教員）。他人のPDFは `不正なアクセスです。他人のPDFは発行できません。` |
 | 生徒の確認 | 学籍データにメールアドレスがなければ `学籍データに対象のメールアドレスが登録されていません。`（画面にそのまま表示） |
 | ページ数 | `ceil(受験校数 / PDF_ROWS_PER_PAGE)`（最小1）。`PDF_MAX_PAGES` を超えると `受験校数が上限（150校）を超えているため、調査書交付願を作成できません。`（画面にそのまま表示） |
 | 日時 | 各シートの `P2` に `yyyy年MM月dd日 HH時mm分` |
 | 生徒情報 | 各シートの `G4:P8` 内の `${学籍データのヘッダー名}` を生徒の値で置換（日付型は `yyyy/MM/dd`）。セルが数値・日付でも `String(value)` で処理する |
-| 受験データの取得 | `getExamRowsByMailAddr`: B列（メールアドレス）で該当行を特定し、その行だけを `batchGet`。論理削除の行は取得後に除外 |
-| 大学データの取得 | `getUniversityRowsByCodes`: A列（コード）で受験校の行を特定し、その行だけを `batchGet`。日付列は `Date` に戻す |
+| 受験データの取得 | `getExamRowsByMailAddr_`: B列（メールアドレス）で該当行を特定し、その行だけを `batchGet`。論理削除の行は取得後に除外 |
+| 大学データの取得 | `getUniversityRowsByCodes_`: A列（コード）で受験校の行を特定し、その行だけを `batchGet`。日付列は `Date` に戻す |
 | 受験データ | 各シートの `A11:F40`（1ページ**30行**）に、そのページ分の コード / 大学名 / 受験形態 / 入試日 / 発表日 / 手続き締切 を出力 |
-| 番号の振り直し | 2ページ目以降は、番号列を 31〜、61〜 に書き換える。番号列は `PDF_NUMBER_COL`、`null` のときは `findPdfNumberCol()` が11〜40行目が 1〜30 の連番の列を自動検出する（受験データの書き込み**前**に実行） |
-| PDF出力 | シートごとに `createSheetPDF(ssName, ssID, gid, true)`。ページ数が2以上のときは `{一時ファイル名}_1.pdf`、`_2.pdf`… とする |
-| 件名 | `{ページタイトル}-{生徒氏名}` |
+| 番号の振り直し | 2ページ目以降は、番号列を 31〜、61〜 に書き換える。番号列は `PDF_NUMBER_COL`、`null` のときは `findPdfNumberCol_()` が11〜40行目が 1〜30 の連番の列を自動検出する（受験データの書き込み**前**に実行） |
+| PDF出力 | シートごとに `createSheetPDF_(ssName, ssID, gid, true)`。ページ数が2以上のときは `{一時ファイル名}_1.pdf`、`_2.pdf`… とする |
+| 件名 | `{メール件名}-{生徒氏名}`（メール件名が空欄のときは `{ページタイトル}-{生徒氏名}`） |
 | 本文 | 設定シートのメール本文 |
 | 送信者名 | 設定シートの「メール送信者名」（空欄のときは `管理者`） |
 | 後処理 | `finally` で一時ファイルを必ずゴミ箱へ移動 |
-| エラー処理 | `logErrorToSheet` に記録。「学籍データに対象…」「受験校数が上限…」のメッセージはそのまま、それ以外は汎用メッセージで throw |
-| 計測ログ | `createLapTimer` で各工程の所要時間を計測し、`finally` で1行のログ（`[sendPdf] 合計 …ms \| …`）を出力。成功・失敗にかかわらず出力される |
+| エラー処理 | `logErrorToSheet_` に記録。「学籍データに対象…」「受験校数が上限…」のメッセージはそのまま、それ以外は汎用メッセージで throw |
+| 計測ログ | `createLapTimer_` で各工程の所要時間を計測し、`finally` で1行のログ（`[sendPdf] 合計 …ms \| …`）を出力。成功・失敗にかかわらず出力される |
 
 > [!NOTE]
 > `gid` を指定せず、スプレッドシート全体を1つのPDFとして出力する方式は、実機で HTTP 400 エラーとなったため採用していません。シートごとに `gid` を指定して出力しています。
 >
 > 一時スプレッドシートの既定の空シートは、削除しません（`gid` を指定した出力には含まれないため）。書き込み（`SpreadsheetApp`）の後、PDF出力（`UrlFetchApp`）の前に `flush()` で確定する必要があります。
 
-#### `fillPdfPage(sheet, crrDate, studentData, pageExamData, universityRows, offset)`
+#### `fillPdfPage_(sheet, crrDate, studentData, pageExamData, universityRows, offset)`
 
 PDFテンプレートの1シート（1ページ分）に、番号（2ページ目以降）・日時・生徒情報・受験データを書き込みます。`offset` はそのページの先頭が全体の何校目か（0始まり）、`universityRows` は受験校の大学コードに該当する行だけの配列です。
 
-#### `findPdfNumberCol(sheet)`
+#### `findPdfNumberCol_(sheet)`
 
 テンプレートの11〜40行目が 1〜30 の連番になっている列の列番号（1始まり）を、A〜Z列から探して返します。見つからなければ `0`（番号の振り直しは行わない）。
 
@@ -631,17 +646,17 @@ PDFテンプレートの1シート（1ページ分）に、番号（2ページ�
 
 | 関数 | 説明 |
 |:---|:---|
-| `getBatchSheetDataWithCache(sheetDefs)` | 複数シートを一括取得。キャッシュ未命中のシートだけを `Values.batchGet` で取得して保存 |
-| `getSheetDataApiWithCache(sheetDef)` | 1シート取得（キャッシュ付き）。空データはキャッシュしない |
-| `getSheetDataApi(sheetDef)` | `Values.get` で取得。失敗時はログ記録のうえ **空配列を返す** |
-| `getColumnValuesApi(sheetName, colLetter)` | 指定シートの1列を、書式なしの値（`UNFORMATTED_VALUE`）で全行取得。空セルは `''` |
-| `getRowsByNumbersApi(sheetName, rowNumbers, lastColLetter, colCount)` | 指定した行番号（1始まり）の行を `Values.batchGet` でまとめて取得（40範囲ずつ分割）。末尾の空セルは API が省略するため、`colCount` まで補完する |
-| `serialToDate(serial, timeZone)` | 日付のシリアル値（1899-12-30 からの日数）を、スプレッドシートのタイムゾーンの0時の `Date` に変換。`getValues()` が返す日付セルと同じ値にするため |
-| `getExamRowsByMailAddr(mailAddr)` | 受験校DBのB列で該当行を特定し、その行だけを取得（論理削除の行を含む）。`{ rows, scanned }` を返す |
-| `getUniversityRowsByCodes(codes)` | 大学データのA列で、指定した大学コードの行（重複時は最初の行）だけを取得。日付列（`UNIVERSITY_DATE_COLS`: 入試日・発表日・手続き締切、F〜H列）の数値は `Date` に戻す。`{ rows, scanned }` を返す |
-| `warmUpCache(sheetName)` | 指定シートを再取得してキャッシュを強制更新。保存に失敗した場合は `エラーログ` にも記録 |
-| `putCacheSafe(cache, key, data, ttlSec)` | `cache.put` を `try-catch` で保護して保存（既定6時間）。失敗時は `console.warn` を出し、古い値が残らないよう該当キーを `remove` して `false` を返す |
-| `warmUpAllCache()` | 設定 / 職員 / 学籍 / 合否選択肢 / 受験形態選択肢 を一括更新 |
+| `getBatchSheetDataWithCache_(sheetDefs)` | 複数シートを一括取得。キャッシュ未命中のシートだけを `Values.batchGet` で取得して保存 |
+| `getSheetDataApiWithCache_(sheetDef)` | 1シート取得（キャッシュ付き）。空データはキャッシュしない |
+| `getSheetDataApi_(sheetDef)` | `Values.get` で取得。失敗時はログ記録のうえ **空配列を返す** |
+| `getColumnValuesApi_(sheetName, colLetter)` | 指定シートの1列を、書式なしの値（`UNFORMATTED_VALUE`）で全行取得。空セルは `''` |
+| `getRowsByNumbersApi_(sheetName, rowNumbers, lastColLetter, colCount)` | 指定した行番号（1始まり）の行を `Values.batchGet` でまとめて取得（40範囲ずつ分割）。末尾の空セルは API が省略するため、`colCount` まで補完する |
+| `serialToDate_(serial, timeZone)` | 日付のシリアル値（1899-12-30 からの日数）を、スプレッドシートのタイムゾーンの0時の `Date` に変換。`getValues()` が返す日付セルと同じ値にするため |
+| `getExamRowsByMailAddr_(mailAddr)` | 受験校DBのB列で該当行を特定し、その行だけを取得（論理削除の行を含む）。`{ rows, scanned }` を返す |
+| `getUniversityRowsByCodes_(codes)` | 大学データのA列で、指定した大学コードの行（重複時は最初の行）だけを取得。日付列（`UNIVERSITY_DATE_COLS`: 入試日・発表日・手続き締切、F〜H列）の数値は `Date` に戻す。`{ rows, scanned }` を返す |
+| `warmUpCache_(sheetName)` | 指定シートを再取得してキャッシュを強制更新。保存に失敗した場合は `エラーログ` にも記録 |
+| `putCacheSafe_(cache, key, data, ttlSec)` | `cache.put` を `try-catch` で保護して保存（既定6時間）。失敗時は `console.warn` を出し、古い値が残らないよう該当キーを `remove` して `false` を返す |
+| `warmUpAllCache_()` | 設定 / 職員 / 学籍 / 合否選択肢 / 受験形態選択肢 を一括更新 |
 
 #### サーバーキャッシュ仕様
 
@@ -650,22 +665,22 @@ PDFテンプレートの1シート（1ページ分）に、番号（2ページ�
 | 保存先 | `CacheService.getScriptCache()` |
 | キー | シート名（例: `学籍データ`） |
 | 有効期限 | 21600秒（6時間） |
-| 更新契機 | 対象シート編集（`onEdit` / `onChange`）、3時間ごとの `warmUpAllCache`、管理者メニュー |
+| 更新契機 | 対象シート編集（`onEdit_` / `onChange_`）、3時間ごとの `warmUpAllCache_`、管理者メニュー |
 | 列の切り詰め | `COLS > 0` かつキャッシュの列数が `COLS` を超える場合、先頭 `COLS` 列に切り詰めて返す |
 | 対象外 | 大学データ（サイズが大きいためクライアント側 Cache API で管理）、受験校DB（リアルタイム性が必要） |
 
 > [!NOTE]
-> `CacheService` は1キーあたり約100KBが上限です。保存はすべて `putCacheSafe` 経由で行い、容量超過などで失敗しても処理は継続します（キャッシュを使わず、毎回シートから取得）。
+> `CacheService` は1キーあたり約100KBが上限です。保存はすべて `putCacheSafe_` 経由で行い、容量超過などで失敗しても処理は継続します（キャッシュを使わず、毎回シートから取得）。
 
 #### 設定・権限関連
 
 | 関数 | 説明 |
 |:---|:---|
-| `getSettings()` | 設定シートを `{ pageTitle, inputMax, inputEnable, daigakuSerial, mailSenderName, mailTitle, mailMessage }` に変換（2〜8行目を行位置で読む） |
-| `getPassResultSet()` | `合否選択肢` のB列フラグが `1` の行のA列値を `Set` で返す。初回のみ `getSheetDataApiWithCache(DATA_SHEETS.SEL_GOUHI)` から構築し、`passResultSet` に保持。空の合否名は除外 |
-| `isTeacherUser(mailAddr)` | 職員データに登録された教員なら `true`。引数を省略した場合は実行ユーザー（`Session.getActiveUser().getEmail()`）で判定 |
-| `isValidUser(targetMailAddr)` | 実行ユーザー本人、または職員データに登録された教員なら `true` |
-| `validateInputData(data)` | 配列形式・件数上限・合否/受験形態の選択肢を検証 |
+| `getSettings_()` | 設定シートを `{ pageTitle, inputMax, inputEnable, daigakuSerial, mailSenderName, mailTitle, mailMessage }` に変換（2〜8行目を行位置で読む） |
+| `getPassResultSet_()` | `合否選択肢` のB列フラグが `1` の行のA列値を `Set` で返す。初回のみ `getSheetDataApiWithCache_(DATA_SHEETS.SEL_GOUHI)` から構築し、`passResultSet` に保持。空の合否名は除外 |
+| `isTeacherUser_(mailAddr)` | 職員データに登録された教員なら `true`。引数を省略した場合は実行ユーザー（`Session.getActiveUser().getEmail()`）で判定 |
+| `isValidUser_(targetMailAddr)` | 実行ユーザー本人、または職員データに登録された教員なら `true` |
+| `validateInputData_(data)` | 配列形式・件数上限・合否/受験形態の選択肢を検証 |
 
 ---
 
@@ -673,31 +688,36 @@ PDFテンプレートの1シート（1ページ分）に、番号（2ページ�
 
 | 関数 | 説明 |
 |:---|:---|
-| `createData()` | 受験校DB（削除除外）・学籍データ・大学データを結合し、`校内DB用` シートへ出力 |
-| `queryDeleteMarkedRows()` | 確認ダイアログ → `deleteMarkedRows()` |
-| `deleteMarkedRows()` | ドキュメントロック（最大120秒待機）を取得し、削除フラグ `TRUE` の行を除いて受験校DBを書き直す。書き込みを `flush()` で確定してからロックを解放する。メニューと3時間ごとのトリガーから実行 |
-| `clearUniversityData()` | 大学データを消去しヘッダーのみ再作成 |
-| `importUniversityData()` | 表示中のシートを Benesse データとして大学データへ取り込み |
+| `createData_()` | 受験校DB（削除除外）・学籍データ・大学データを結合し、`校内DB用` シートへ出力 |
+| `queryDeleteMarkedRows_()` | 確認ダイアログ → `deleteMarkedRows_()` |
+| `deleteMarkedRows_()` | ドキュメントロック（最大120秒待機）を取得し、削除フラグ `TRUE` の行を除いて受験校DBを書き直す。書き込みを `flush()` で確定してからロックを解放する。メニューと3時間ごとのトリガーから実行 |
+| `clearUniversityData_()` | 大学データを消去しヘッダーのみ再作成 |
+| `importUniversityData_()` | CSV選択ダイアログ（`dialog.html`、440×240）をモーダルで表示 |
+| `importBenesseCsv(csvText)` | **公開関数**（ダイアログから呼ぶ）。CSV文字列を解析して大学データへ取り込み、取り込んだ件数を返す |
 
-#### Benesse インポート（`importUniversityData`）
+#### Benesse インポート（`dialog.html` → `importBenesseCsv`）
 
 | 項目 | 内容 |
 |:---|:---|
-| 事前チェック | 1行目の A/B 列が `大学ｺｰﾄﾞ` / `学部ｺｰﾄﾞ`（半角カナ）であること |
-| 大学コード | 大学・学部・学科・日程・方式の5コードを連結 |
+| ファイルの読み込み | ダイアログ（ブラウザ）が `arrayBuffer` で読み込み、文字コードを判定してテキスト化する。UTF-16 LE/BE（BOM）→ UTF-8（厳密）→ それ以外は Shift_JIS |
+| CSVの解析 | BOM を除去。先頭の非空行で、タブとカンマの多いほうを区切り文字とし、`Utilities.parseCsv` で解析。各セルの前後の空白と、先頭の `'` を除去し、空行を除外 |
+| ヘッダー行の検出 | 先頭5行から、`BENESSE_DATA.CODE_DAIGAKU` / `CODE_GAKUBU` の列が `大学コード` / `学部コード` の行を探す（NFKC 正規化のため、半角カナ `大学ｺｰﾄﾞ` / `学部ｺｰﾄﾞ` も一致）。なければ、先頭行の内容を示すエラー |
+| 大学コード | 大学・学部・学科・日程・方式の5コード（前後の空白を除去）を連結 |
 | 大学名 | `大学[・学部][・学科][[日程]方式]` 形式に組み立て |
-| 日付列 | 入試日の列ヘッダーが `入試日` の場合のみ取り込み。`formatBenesseDate` で年を補完 |
-| 既存データ | 同一コードは上書き、新規コードは追加 → コード順にソートして全件書き直し |
-| 完了時 | `incrementUniversitySerial()` でシリアルを更新（クライアントキャッシュを無効化） |
+| 日付列 | 入試日の列ヘッダーが `入試日` の場合のみ取り込み。`formatBenesseDate_` で年を補完 |
+| 既存データ | 同一コードは上書き、新規コードは追加（CSV内の重複コードも `Map` で上書き） → コード順にソートして全件書き直し |
+| 書式 | 大学コード列を書式なしテキスト（`@`）に設定してから書き込む（先頭の `0` を保持） |
+| 完了時 | `incrementUniversitySerial_()` でシリアルを更新（クライアントキャッシュを無効化）。取り込んだ件数を返す |
+| エラー処理 | `logErrorToSheet_('importBenesseCsv', ...)` に記録し、メッセージをダイアログへ返す |
 
 ---
 
 ### 4.8 エラーログ
 
-#### `logErrorToSheet(type, message, detail)`
+#### `logErrorToSheet_(type, message, detail)`
 
 ```javascript
-function logErrorToSheet(type, message, detail) {
+function logErrorToSheet_(type, message, detail) {
   const lock = LockService.getScriptLock();
   let hasLock = false;
   try {
@@ -724,7 +744,7 @@ function logErrorToSheet(type, message, detail) {
 | 自動シート作成 | `エラーログ` シートがなければ作成（1行目固定） |
 | 排他制御 | `LockService.getScriptLock()`（最大5秒待機） |
 | 堅牢性 | ログ記録自体が失敗しても元の処理は継続（`console.error` のみ） |
-| 記録対象 | 主要関数の `catch` 節（`getInitialData` / `getStudentsList` / `getUniversityDataList` / `getExamDataList` / `sendExamData` / `sendPdf` / `getBatchSheetDataWithCache` / `getSheetDataApi` / `deleteMarkedRows` / キャッシュ更新系） |
+| 記録対象 | 主要関数の `catch` 節（`getInitialData` / `getStudentsList` / `getUniversityDataList` / `getExamDataList` / `sendExamData` / `sendPdf` / `getBatchSheetDataWithCache_` / `getSheetDataApi_` / `deleteMarkedRows_` / キャッシュ更新系） |
 
 > [!NOTE]
 > `sendExamData` の権限チェック・入力期間チェック・バリデーションは `try` の外で実行されるため、これらのエラーはログに記録されません。
@@ -947,9 +967,9 @@ flowchart TD
 |:---|:---|
 | **認証** | Google OAuth 2.0（ウェブアプリは「アクセスしているユーザーとして実行」） |
 | **ユーザー識別** | `Session.getActiveUser().getEmail()` |
-| **権限チェック（サーバー側）** | `getStudentsList` / `getSubmissionSummary`: 教員のみ ／ `getExamDataList` / `sendExamData` / `sendPdf`: `isValidUser()`（本人、または職員データ登録済みの教員） |
+| **権限チェック（サーバー側）** | `getStudentsList` / `getSubmissionSummary`: 教員のみ ／ `getExamDataList` / `sendExamData` / `sendPdf`: `isValidUser_()`（本人、または職員データ登録済みの教員） |
 | **入力期間チェック（サーバー側）** | `sendExamData` で、教員以外は `設定` の「入力許可」が `TRUE` でなければ保存を拒否 |
-| **入力値の検証** | `validateInputData()`（件数・選択肢）。クライアント側でも重複・存在チェック |
+| **入力値の検証** | `validateInputData_()`（件数・選択肢）。クライアント側でも重複・存在チェック |
 
 ### アクセス制御マトリクス
 
@@ -998,8 +1018,9 @@ flowchart TD
 | 項目 | 内容 |
 |:---|:---|
 | 入力許可の検証 | クライアント側に加え、サーバー側の `sendExamData` でも検証する（教員は入力許可に関係なく保存できる） |
-| 公開される関数 | `google.script.run` からはトップレベルの全関数が呼び出せる（管理用関数も含む）。非公開にするには関数名の末尾に `_` を付ける |
-| メール件名の設定 | 設定シートの「メール件名」は読み込まれるが、`sendPdf` は `{ページタイトル}-{氏名}` を件名に使用している |
+| 公開される関数 | 末尾が `_` の関数は非公開で、`google.script.run` から呼べない。公開しているのは、クライアントが呼ぶ7つの関数、ダイアログから呼ぶ `importBenesseCsv`、入口の `doGet` / `onOpen` |
+| `importBenesseCsv` の権限 | 公開関数だが、サーバー側の権限チェックを行っていない（管理者メニューのダイアログから使う想定） |
+| Benesseインポートの所要時間 | 数万行のCSVで3〜5分（ダイアログに表示）。Apps Script の実行時間の上限（6分）に近いため、CSVが大きくなると、時間切れになるおそれがある |
 | PDFのページ数 | 1ページ30行（`A11:F40`）。31校以上はテンプレートを複製して複数ページになり、ページごとに別のPDFとして添付される。上限は `PDF_MAX_PAGES`（5ページ = 150校）で、最大登録件数もこの範囲に収める |
 | PDF発行の所要時間 | 1ページで6〜7秒程度（実測の一例）。受験校DBのB列（メールアドレス）と大学データのA列（コード、約3万行）は、毎回その1列を読み込む。各工程の時間は `[sendPdf]` のログで確認できる |
 | PDFの一括出力 | `gid` を指定しないスプレッドシート全体の出力は HTTP 400 となるため使えない。シートごとに出力する |

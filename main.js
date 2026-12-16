@@ -1,6 +1,6 @@
 /*
  * 受験校調査システム (Preferred school survey system)
- * Version 2.5.3
+ * Version 2.6.0
  * * Copyright (c) 2026 Shigeru Suzuki
  * * Released under the MIT License.
  * https://opensource.org/licenses/MIT
@@ -329,7 +329,9 @@ function setupTriggers_() {
   const triggers = ScriptApp.getProjectTriggers();
   triggers.forEach(trigger => {
     const handlerFunction = trigger.getHandlerFunction();
-    if (handlerFunction === 'onEdit_' || handlerFunction === 'onChange_' || handlerFunction === 'warmUpAllCache_' || handlerFunction === 'deleteMarkedRows_') {
+    // 現在の関数名に加え、v2.5.3 以前の関数名（アンダースコアなし）で登録済みのトリガーも削除する
+    const handlerNames = ['onEdit_', 'onChange_', 'warmUpAllCache_', 'deleteMarkedRows_', 'onEdit', 'onChange', 'warmUpAllCache', 'deleteMarkedRows'];
+    if (handlerNames.includes(handlerFunction)) {
       ScriptApp.deleteTrigger(trigger);
     }
   });
@@ -356,7 +358,7 @@ function setupTriggers_() {
   const ui = SpreadsheetApp.getUi();
   ui.alert(
     "トリガー設定完了",
-    "キャッシュ更新トリガーの設定が完了しました。\n\n設定されたトリガー:\n- 編集時（onEdit）\n- 変更時（onChange）\n- 3時間ごと（warmUpAllCache）\n- 3時間ごと（deleteMarkedRows）",
+    "キャッシュ更新トリガーの設定が完了しました。\n\n設定されたトリガー:\n- 編集時（onEdit_）\n- 変更時（onChange_）\n- 3時間ごと（warmUpAllCache_）\n- 3時間ごと（deleteMarkedRows_）",
     ui.ButtonSet.OK
   );
 }
@@ -1336,80 +1338,107 @@ function clearUniversityData_() {
   const universitySheet = activeSpreadsheet.getSheetByName(DATA_SHEETS.DAIGAKU.SHEET);
   universitySheet.clear();
   universitySheet.appendRow(UNIVERSITY_HEADER);
-  ui.alert("完了", "消去が完了しました。");
+  ui.alert("完了", "消去が完了しました。", ui.ButtonSet.OK);
 }
 
-// Benesseデータのインポート
+// Benesseデータのインポート（CSV選択ダイアログを表示）
 function importUniversityData_() {
+  const html = HtmlService.createHtmlOutputFromFile('dialog')
+    .setWidth(440)
+    .setHeight(240);
   const ui = SpreadsheetApp.getUi();
-  const dialogResult = ui.alert("確認", "現在のシートから大学データを追記ます。\n既存のデータは上書きされます。\n\nよろしいですか？", ui.ButtonSet.YES_NO);
-  if (dialogResult !== ui.Button.YES) return;
-  const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-  const benesseSheet = activeSpreadsheet.getActiveSheet();
-  const benesseDataRows = benesseSheet.getDataRange().getValues();
-  if (benesseDataRows?.[0]?.[BENESSE_DATA.CODE_DAIGAKU] !== '大学ｺｰﾄﾞ' || benesseDataRows?.[0]?.[BENESSE_DATA.CODE_GAKUBU] !== '学部ｺｰﾄﾞ') {
-    const ui = SpreadsheetApp.getUi();
-    ui.alert(
-      "データ形式エラー",
-      "現在のシートはBeneeseのデータではないようです。",
-      ui.ButtonSet.OK
+  ui.showModalDialog(html, "Benesse大学データインポート");
+}
+
+// CSV文字列を受け取って大学データシートへインポートする（クライアントから呼び出すため末尾に _ を付けない）
+function importBenesseCsv(csvText) {
+  try {
+    if (!csvText || typeof csvText !== 'string') {
+      throw new Error('CSVデータが読み込めませんでした。');
+    }
+    const cleanedText = csvText.replace(/^\uFEFF/, '');
+    const firstLine = cleanedText.split(/\r?\n/).find(line => line.trim() !== '') || '';
+    const delimiter = (firstLine.split('\t').length > firstLine.split(',').length) ? '\t' : ',';
+    const rawRows = Utilities.parseCsv(cleanedText, delimiter)
+      .map(row => row.map(cell => String(cell ?? '').trim().replace(/^['’]+/, '')))
+      .filter(row => row.some(cell => cell !== ''));    const normalizeHeader = (val) => String(val ?? '').replace(/^\uFEFF/, '').normalize('NFKC').trim();
+    const headerIndex = rawRows.slice(0, 5).findIndex(row =>
+      normalizeHeader(row[BENESSE_DATA.CODE_DAIGAKU]) === '大学コード' &&
+      normalizeHeader(row[BENESSE_DATA.CODE_GAKUBU]) === '学部コード'
     );
-    return;
+
+    if (headerIndex < 0) {
+      const preview = (rawRows[0] || []).slice(0, 3).map(v => String(v).slice(0, 20)).join(' / ');
+      throw new Error(`選択されたファイルはBenesseのデータではないようです。\n（先頭行の内容: ${preview || '空'}）`);
+    }
+
+    const benesseDataRows = rawRows.slice(headerIndex);
+    const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    const universitySheet = activeSpreadsheet.getSheetByName(DATA_SHEETS.DAIGAKU.SHEET);
+    if (!universitySheet) {
+      throw new Error(`シート「${DATA_SHEETS.DAIGAKU.SHEET}」が見つかりません。`);
+    }
+    const universityDataRows = universitySheet.getDataRange().getValues();
+    universityDataRows.shift();
+    const universityMap = new Map();
+    universityDataRows.forEach(row => {
+      universityMap.set(String(row[UNIVERSITY_DATA.CODE]), row);
+    });
+
+    const isCalendar = normalizeHeader(benesseDataRows[0][BENESSE_DATA.DAY_NYUSHI]) === '入試日';
+    benesseDataRows.shift();
+    // 基準年度の計算
+    const baseYear = calculateBaseYear_(new Date());
+    benesseDataRows.forEach(row => {
+      const rowData = new Array(UNIVERSITY_HEADER.length).fill(''); // UNIVERSITY_DATA の列順
+      let universityCode =
+        String(row[BENESSE_DATA.CODE_DAIGAKU] ?? '').trim() +
+        String(row[BENESSE_DATA.CODE_GAKUBU] ?? '').trim() +
+        String(row[BENESSE_DATA.CODE_GAKKA] ?? '').trim() +
+        String(row[BENESSE_DATA.CODE_NITTEI] ?? '').trim() +
+        String(row[BENESSE_DATA.CODE_HOUSHIKI] ?? '').trim();
+      let universityName = (row[BENESSE_DATA.NAME_DAIGAKU] || "").trim();
+      let facultyName = (row[BENESSE_DATA.NAME_GAKUBU] || "").trim();
+      if (facultyName.length > 0) universityName += `・${facultyName}`;
+      let gakka = (row[BENESSE_DATA.NAME_GAKKA] || "").trim();
+      if (gakka.length > 0) universityName += `・${gakka}`;
+      let schedule = (row[BENESSE_DATA.NAME_NITTEI] || "").trim();
+      let method = (row[BENESSE_DATA.NAME_HOUSHIKI] || "").trim();
+      if (schedule.length > 0 && method.length > 0) universityName += `[${schedule}]${method}`;
+      else if (schedule.length > 0) universityName += `[${schedule}]`;
+      else if (method.length > 0) universityName += `・${method}`;
+      rowData[UNIVERSITY_DATA.CODE] = String(universityCode);
+      rowData[UNIVERSITY_DATA.NAME] = universityName;
+      if (isCalendar) {
+        let scheduleArray = row.splice(BENESSE_DATA.DAY_SHIMEKIRI_WEB, 7);
+        scheduleArray.splice(3, 1); // 不要な列(Window?)を除去
+        scheduleArray.forEach((str, i) => { // Web締切〜手続き締切の順に、UNIVERSITY_DATA の列へ格納
+          rowData[UNIVERSITY_DATA.DEADLINE_WEB + i] = formatBenesseDate_(str, baseYear);
+        });
+      }
+      const existRow = universityMap.get(rowData[UNIVERSITY_DATA.CODE]);
+      if (existRow) {
+        existRow.length = 0;
+        existRow.push(...rowData);
+      } else {
+        universityDataRows.push(rowData);
+        universityMap.set(rowData[UNIVERSITY_DATA.CODE], rowData);
+      }
+    });
+    universityDataRows.sort((a, b) => String(a[UNIVERSITY_DATA.CODE]).localeCompare(String(b[UNIVERSITY_DATA.CODE])));
+    universitySheet.clear();
+    universitySheet.appendRow(UNIVERSITY_HEADER);
+    if (universityDataRows.length > 0) {
+      universitySheet.getRange(2, 1, universityDataRows.length, 1).setNumberFormat('@');
+      universitySheet.getRange(2, 1, universityDataRows.length, UNIVERSITY_HEADER.length).setValues(universityDataRows);
+    }
+    // シリアル番号の更新
+    incrementUniversitySerial_();
+    return benesseDataRows.length;
+  } catch (e) {
+    logErrorToSheet_('importBenesseCsv', e.message, e.stack);
+    throw new Error(e.message || String(e));
   }
-  const universitySheet = activeSpreadsheet.getSheetByName(DATA_SHEETS.DAIGAKU.SHEET);
-  const universityDataRows = universitySheet.getDataRange().getValues();
-  universityDataRows.shift();
-  const universityMap = new Map();
-  universityDataRows.forEach(row => {
-    universityMap.set(String(row[UNIVERSITY_DATA.CODE]), row);
-  })
-  const isCalendar = benesseDataRows[0][BENESSE_DATA.DAY_NYUSHI] === '入試日' ? true : false
-  benesseDataRows.shift();
-  // 基準年度の計算
-  const baseYear = calculateBaseYear_(new Date());
-  const appendData = [];
-  benesseDataRows.forEach(row => {
-    const rowData = new Array(UNIVERSITY_HEADER.length).fill(''); // UNIVERSITY_DATA の列順
-  let universityCode =
-    String(row[BENESSE_DATA.CODE_DAIGAKU] ?? '') +
-    String(row[BENESSE_DATA.CODE_GAKUBU] ?? '') +
-    String(row[BENESSE_DATA.CODE_GAKKA] ?? '') +
-    String(row[BENESSE_DATA.CODE_NITTEI] ?? '') +
-    String(row[BENESSE_DATA.CODE_HOUSHIKI] ?? '');
-    let universityName = (row[BENESSE_DATA.NAME_DAIGAKU] || "").trim();
-    let facultyName = (row[BENESSE_DATA.NAME_GAKUBU] || "").trim();
-    if (facultyName.length > 0) universityName += `・${facultyName}`;
-    let gakka = (row[BENESSE_DATA.NAME_GAKKA] || "").trim();
-    if (gakka.length > 0) universityName += `・${gakka}`;
-    let schedule = (row[BENESSE_DATA.NAME_NITTEI] || "").trim();
-    let method = (row[BENESSE_DATA.NAME_HOUSHIKI] || "").trim();
-    if (schedule.length > 0 && method.length > 0) universityName += `[${schedule}]${method}`;
-    else if (schedule.length > 0) universityName += `[${schedule}]`;
-    else if (method.length > 0) universityName += `・${method}`;
-    rowData[UNIVERSITY_DATA.CODE] = String(universityCode);
-    rowData[UNIVERSITY_DATA.NAME] = universityName;
-    if (isCalendar) {
-      let scheduleArray = row.splice(BENESSE_DATA.DAY_SHIMEKIRI_WEB, 7);
-      scheduleArray.splice(3, 1); // 不要な列(Window?)を除去
-      scheduleArray.forEach((str, i) => { // Web締切〜手続き締切の順に、UNIVERSITY_DATA の列へ格納
-        rowData[UNIVERSITY_DATA.DEADLINE_WEB + i] = formatBenesseDate_(str, baseYear);
-      });
-    }
-    const existRow = universityMap.get(rowData[UNIVERSITY_DATA.CODE])
-    if (existRow) {
-      existRow.length = 0;
-      existRow.push(...rowData);
-    } else {
-      universityDataRows.push(rowData);
-    }
-  })
-  universityDataRows.sort((a, b) => String(a[UNIVERSITY_DATA.CODE]).localeCompare(String(b[UNIVERSITY_DATA.CODE])));
-  universitySheet.clear();
-  universitySheet.appendRow(UNIVERSITY_HEADER);
-  universitySheet.getRange(2, 1, universityDataRows.length, UNIVERSITY_HEADER.length).setValues(universityDataRows);
-  // シリアル番号の更新
-  incrementUniversitySerial_();
-  ui.alert("完了", "インポートが完了しました。");
 }
 
 //================================================================================

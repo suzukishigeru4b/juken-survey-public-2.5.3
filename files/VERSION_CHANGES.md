@@ -1,5 +1,81 @@
 # バージョン変更履歴 (VERSION_CHANGES.md)
 
+## Ver 2.6.0 (2026年12月16日)
+
+### 主な変更点
+
+#### 1. Benesse大学データのCSV直接インポート
+- **従来の手順**: CSVを UTF-8 に変換 → 新しいシートに貼り付け → そのシートを開いた状態でメニューを実行
+- **新しい手順**: 管理者メニュー「Bennese大学データインポート」を実行 → ダイアログ（`dialog.html`）で **CSVファイルを選択** → 「インポート」。文字コードの変換や、シートへの貼り付けは不要です。
+- **ダイアログ（`dialog.html`、新規）**:
+  - ブラウザがファイルを読み込み、文字コードを自動判定します（UTF-16 の BOM → UTF-8 → それ以外は Shift_JIS の順）。
+  - 読み込んだテキストを、サーバーの `importBenesseCsv(csvText)` に渡します。処理中は「インポート処理中...（3~5分かかります）」と表示します。
+  - 完了時は「インポートが完了しました。（N件）」、失敗時は赤枠でエラー内容を表示します。
+- **サーバーサイド（`main.js`）**:
+  - `importUniversityData_()`: 確認ダイアログと、表示中のシートの読み取りをやめ、CSV選択ダイアログ（`dialog.html`）を表示するだけに変更しました。
+  - `importBenesseCsv(csvText)`（新規）: CSV文字列を解析して、大学データへ取り込みます。ダイアログから呼ぶため、**公開関数**（末尾に `_` を付けない）です。取り込んだ件数を返し、失敗時は `logErrorToSheet_` に記録します。
+  - CSVの解析: BOM を除去し、区切り文字（カンマ / タブ）を自動判定して、`Utilities.parseCsv` で解析します。各セルの前後の空白と、先頭の `'` を取り除き、空行は除外します。
+  - ヘッダー行の検出: 先頭5行から、「大学コード」「学部コード」の列を持つ行を探します（NFKC 正規化で、半角カナ「大学ｺｰﾄﾞ」「学部ｺｰﾄﾞ」も一致）。見つからないときは、先頭行の内容を示すエラーにします。
+  - 取り込み: コードの前後の空白を除去し、CSV内で同じコードが重複しても、上書きされるようにしました。大学コードの列を、書式なしテキストに設定してから書き込みます（先頭の `0` が消えないように）。
+
+#### 2. その他
+- `clearUniversityData_`: 完了ダイアログに `ui.ButtonSet.OK` を明示しました。
+- `script.html` / `css.html` / `index.html`: 変更なし
+
+#### 3. 留意点
+- `importBenesseCsv` は公開関数のため、サーバー側の権限チェックを行っていません（管理者メニューのダイアログから使う想定です）。
+
+#### 4. 更新時の作業
+1. `main.js` を置き換える。
+2. **`dialog.html` を、Apps Script のプロジェクトに HTML ファイルとして追加する**（ファイル名は `dialog`。`main.js` の `HtmlService.createHtmlOutputFromFile('dialog')` が読み込みます）。
+3. 管理者メニューの「Bennese大学データインポート」で、CSVを選択するダイアログが開き、インポートできることを確認する。
+
+#### 5. 変更されたファイル
+- `main.js`: 上記のサーバーサイド変更、バージョン表記を 2.6.0 に更新
+- `dialog.html`: 新規
+
+---
+
+## Ver 2.5.4 (2026年12月)
+
+### 主な変更点
+
+#### 1. サーバー関数の公開範囲の整理（クライアントから呼べる関数を限定）
+- **背景**: Apps Script では、名前の末尾が `_` の関数は非公開となり、クライアントから `google.script.run` で呼び出せません。従来は、内部処理の関数（キャッシュ更新、削除処理、管理者メニューの処理、シート書き込みのヘルパーなど）も、ログインしていれば、ブラウザからサーバーの関数を直接実行できる状態でした。
+- **変更**: 内部処理の関数の名前の末尾に `_` を付けて、非公開にしました。
+  - 公開のままにしたもの
+    - クライアントから呼ぶ関数: `getInitialData` / `getStudentsList` / `getExamDataList` / `getUniversityDataList` / `getSubmissionSummary` / `sendExamData` / `sendPdf`
+    - 入口: `doGet`、`onOpen`（単純トリガーのため、名前を変えられない）
+  - 名前を変えたもの（末尾に `_` を追加）:
+    `calculateBaseYear_` / `checkAndUpdateCache_` / `clearUniversityData_` / `convertIfDate_` / `createData_` / `createLapTimer_` / `createSheetPDF_` / `deleteMarkedRows_` / `fillPdfPage_` / `findPdfNumberCol_` / `formatBenesseDate_` / `getBatchSheetDataWithCache_` / `getColLetter_` / `getColumnValuesApi_` / `getExamRowsByMailAddr_` / `getPassResultSet_` / `getRowsByNumbersApi_` / `getSettings_` / `getSheetDataApiWithCache_` / `getSheetDataApi_` / `getUniversityRowsByCodes_` / `importUniversityData_` / `incrementUniversitySerial_` / `isTeacherUser_` / `isValidUser_` / `logErrorToSheet_` / `makeSheetApiRequest_` / `onChange_` / `onEdit_` / `putCacheSafe_` / `queryDeleteMarkedRows_` / `serialToDate_` / `setupTriggers_` / `validateInputData_` / `warmUpAllCache_` / `warmUpCache_`
+  - `include` は `includeFile_` に変更しました。`index.html` の `<?!= includeFile_('css.html'); ?>` と `<?!= includeFile_('script.html'); ?>` も合わせて変更しています（HTMLテンプレートの処理は、サーバー側で実行されるため、非公開の関数でも呼べます）。
+  - 管理者メニューの項目と、インストール型トリガー（`onEdit_` / `onChange_` / `warmUpAllCache_` / `deleteMarkedRows_`）のハンドラ名も、新しい名前に変わっています。
+
+#### 2. トリガー設定の見直し
+- **旧名のトリガーも削除**: `setupTriggers_` が、新しい名前に加えて、v2.5.3 以前の名前（`onEdit` / `onChange` / `warmUpAllCache` / `deleteMarkedRows`）で登録済みのトリガーも削除します。関数名が変わったため、旧名のトリガーは「関数が見つかりません」で失敗し、エラー通知が届き続けるためです。
+- 設定完了のメッセージの関数名を、新しい名前に更新しました。
+
+#### 3. 調査書交付願メールの件名
+- **件名の元を変更**: 件名を `ページタイトル-氏名` から、設定シート7行目の「メール件名」を使った `メール件名-氏名` に変更しました。「メール件名」が空欄のときは、これまでどおり `ページタイトル-氏名` になります。
+- 従来、「メール件名」は読み込まれるだけで、使われていませんでした。
+
+#### 4. ソースコードの整理（機能変更なし）
+- **`main.js` の 1-1章**: `DATA_SHEETS` を先頭に置き、列定義をシートの順（`STUDENT_DATA` → `TEACHER_DATA` → `EXAM_DATA` → `UNIVERSITY_DATA` ほか → `GOUHI_DATA`）に並べ替えました。
+- `DATA_SHEETS.DAIGAKU` / `DAIGAKU_SEARCH` の列数は、定義が後ろにあるため、参照時に評価される getter で、`UNIVERSITY_HEADER` / `UNIVERSITY_DATA` から求めます。
+
+#### 5. 更新時の必須作業
+1. **`main.js`、`script.html`、`index.html` を、すべて同時に置き換える**（`index.html` が `includeFile_` を呼ぶため、`main.js` とセットで更新が必要です。片方だけだと、画面が表示されません）。
+2. **管理者メニューの「キャッシュ更新トリガー設定」を実行する**（旧名のトリガーは、自動で削除されます）。実行後、Apps Script の「トリガー」の画面で、`onEdit_` / `onChange_` / `warmUpAllCache_` / `deleteMarkedRows_` の4つだけが残っていることを確認します。
+3. 管理者メニューの各項目が動作することを確認する（メニューの処理が非公開関数に変わったため）。
+4. （任意）`設定` シート7行目の「メール件名」を入力する（空欄なら、ページタイトルが使われます）。
+
+#### 6. 変更されたファイル
+- `main.js`: 上記のサーバーサイド変更、バージョン表記を 2.5.4 に更新
+- `index.html`: `include` → `includeFile_`
+- `css.html` / `script.html`: 変更なし
+
+---
+
 ## Ver 2.5.3 (2026年12月)
 
 ### 主な変更点
@@ -28,6 +104,9 @@
   - `UNIVERSITY_HEADER`: 見出し行（`clearUniversityData` と `importUniversityData` の2か所で重複していた配列を1つに集約）
   - `UNIVERSITY_DATE_COLS`: 日付が入る列（入試日・発表日・手続き締切）
   - 置き換えた箇所: `fillPdfPage`、`getUniversityRowsByCodes`（列の文字は `getColLetter` で生成）、`createData`、`importUniversityData`、`clearUniversityData`
+  - **列数の算出**: `DATA_SHEETS.DAIGAKU.COLS` を `UNIVERSITY_HEADER.length`、`DATA_SHEETS.DAIGAKU_SEARCH.COLS` を `UNIVERSITY_DATA.NAME + 1` から求めるようにしました（固定値の `8` / `2` を廃止。定数を `DATA_SHEETS` の前に移動）
+  - **`importUniversityData`**: 行データを `push` の順序ではなく、`UNIVERSITY_DATA` の列位置（`rowData[UNIVERSITY_DATA.CODE]` など）へ格納するようにしました。日付のない取り込みでは、未設定の列は `undefined` ではなく空文字になります
+  - 使われていなかったコメントアウトのコード（`getFilteredUniversityDataList`。存在しない関数を呼び、`row[0]` / `row[1]` を使っていた）を削除
 - **クライアントサイド（`script.html`）**: `getInitialData()` が `universityStructure`（`UNIVERSITY_DATA`）を返すようにし、クライアントは `arrDef.UNIVERSITY_DATA` として受け取ります（生徒データ・受験データと同じ方式）。大学データの読込（`onUniversityDataReceived`）と大学検索（`searchKeyword`）の `[0]` / `[1]` を、`CODE` / `NAME` に置き換えました。
 - **動作の変更はありません**: `fillPdfPage` が書き込む内容は、変更前後で同一であることを確認しています。
 - **ドキュメントの訂正**: 大学データの F〜H 列を「出願締切・試験日・発表日」と記載していた箇所を、正しい見出し（入試日・発表日・手続き締切）に訂正しました。
