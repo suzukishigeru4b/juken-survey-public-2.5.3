@@ -129,7 +129,7 @@ const CACHE_TARGET_SHEETS = [
 
 // 処理時間の計測用ヘルパー。lap(工程名) で前回からの経過ミリ秒を記録し、report() で1行にまとめてログへ出す。
 // 計測が不要になったら、呼び出し側（timer.lap / timer.report）を消すだけでよい。
-function createLapTimer(label) {
+function createLapTimer_(label) {
   const start = Date.now();
   let last = start;
   const laps = [];
@@ -154,7 +154,7 @@ const isTrue = (val) => {
 }
 
 // 日付フォーマット変換ヘルパー
-function convertIfDate(data, format) {
+function convertIfDate_(data, format) {
   if (Object.prototype.toString.call(data) === '[object Date]') {
     data = Utilities.formatDate(data, 'Asia/Tokyo', format);
   }
@@ -163,7 +163,7 @@ function convertIfDate(data, format) {
 
 // Benesseインポート用：基準年度計算
 // 4月〜12月は同年、1月〜3月は前年を基準とする（年度の開始年）
-function calculateBaseYear(date) {
+function calculateBaseYear_(date) {
   const year = date.getFullYear();
   const month = date.getMonth(); // 0-11
   // 4月(3)より後は同年、それ以外(1-3月)は前年
@@ -171,7 +171,7 @@ function calculateBaseYear(date) {
 }
 
 // Benesseインポート用：日付フォーマット変換
-function formatBenesseDate(mmdd, baseYear) { // baseYearは4桁の年度
+function formatBenesseDate_(mmdd, baseYear) { // baseYearは4桁の年度
   if (!mmdd || String(mmdd) === "0000" || String(mmdd).length !== 4) {
     return '';
   }
@@ -184,7 +184,7 @@ function formatBenesseDate(mmdd, baseYear) { // baseYearは4桁の年度
 }
 
 // カラム数から列文字(A, B, ..., Z, AA, AB, AC, ..., ZZ, AAA, AAB, ...）を取得するヘルパー
-function getColLetter(n) {
+function getColLetter_(n) {
   let column = "";
   while (n > 0) {
     let remainder = (n - 1) % 26;
@@ -199,14 +199,14 @@ function getColLetter(n) {
  * @param {Object} sheetDef - DATA_SHEETS のエントリ
  * @returns {Object} { id: spreadsheetId, range: rangeString }
  */
-function makeSheetApiRequest(sheetDef) {
+function makeSheetApiRequest_(sheetDef) {
   const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
   const id = activeSpreadsheet.getId();
   const name = sheetDef.SHEET;
   const cols = sheetDef.COLS;
   let range = `'${name}'`;
   if (cols > 0) {
-    const letter = getColLetter(cols);
+    const letter = getColLetter_(cols);
     range += `!A:${letter}`;
   }
   return { id: id, range: range };
@@ -217,7 +217,7 @@ function makeSheetApiRequest(sheetDef) {
 //================================================================================
 // Webアプリとしてのエントリポイント (doGet)
 function doGet(e) {
-  const settings = getSettings();
+  const settings = getSettings_();
   const htmlTemplate = HtmlService.createTemplateFromFile('index');
   const html = htmlTemplate.evaluate();
   html.setTitle(settings.pageTitle);
@@ -226,7 +226,7 @@ function doGet(e) {
   return html;
 }
 
-function include(filename) {
+function includeFile_(filename) {
   return HtmlService.createHtmlOutputFromFile(filename).getContent();
 }
 
@@ -235,75 +235,75 @@ function onOpen() {
   const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
   const entries = [{
     name: "校内DB用データ生成",
-    functionName: "createData"
+    functionName: "createData_"
   },
   {
     name: "削除レコード完全削除",
-    functionName: "queryDeleteMarkedRows"
+    functionName: "queryDeleteMarkedRows_"
   },
   {
     name: "Bennese大学データインポート",
-    functionName: "importUniversityData"
+    functionName: "importUniversityData_"
   },
   {
     name: "大学データクリア",
-    functionName: "clearUniversityData"
+    functionName: "clearUniversityData_"
   },
     null, // セパレータ
   {
     name: "全キャッシュ更新",
-    functionName: "warmUpAllCache"
+    functionName: "warmUpAllCache_"
   },
   {
     name: "キャッシュ更新トリガー設定",
-    functionName: "setupTriggers"
+    functionName: "setupTriggers_"
   }
   ];
   spreadsheet.addMenu("管理者メニュー", entries);
 }
 
-function onEdit(e) {
+function onEdit_(e) {
   if (!e) return;
   // Simple trigger では Advanced Google Services(Sheets API) を利用できないため、
   // インストール型トリガー(=FULL) のときのみキャッシュ更新を実行する。
   if (e.authMode !== ScriptApp.AuthMode.FULL) return;
-  checkAndUpdateCache(e.range.getSheet().getName());
+  checkAndUpdateCache_(e.range.getSheet().getName());
 }
 
-function onChange(e) {
+function onChange_(e) {
   if (!e) return;
   // Simple trigger では Advanced Google Services(Sheets API) を利用できないため、
   // インストール型トリガー(=FULL) のときのみキャッシュ更新を実行する。
   if (e.authMode !== ScriptApp.AuthMode.FULL) return;
   const sheet = e.source.getActiveSheet();
   if (sheet) {
-    checkAndUpdateCache(sheet.getName());
+    checkAndUpdateCache_(sheet.getName());
   }
 }
 
-function checkAndUpdateCache(sheetName) {
+function checkAndUpdateCache_(sheetName) {
   if (CACHE_TARGET_SHEETS.includes(sheetName)) {
     // ※ Sheets APIを使用しているため、onEditはインストーラブルトリガーとして設定する必要があります
     try {
-      warmUpCache(sheetName);
+      warmUpCache_(sheetName);
     } catch (e) {
-      logErrorToSheet('checkAndUpdateCache', e.message, e.stack);
+      logErrorToSheet_('checkAndUpdateCache_', e.message, e.stack);
       console.error(`キャッシュ更新エラー(${sheetName}): ${e.message}`);
     }
   }
   // 大学データシートが変更された場合、シリアル番号を自動インクリメント
   if (sheetName === DATA_SHEETS.DAIGAKU.SHEET) {
     try {
-      incrementUniversitySerial();
+      incrementUniversitySerial_();
     } catch (e) {
-      logErrorToSheet('incrementUniversitySerial', e.message, e.stack);
+      logErrorToSheet_('incrementUniversitySerial_', e.message, e.stack);
       console.error(`シリアル番号更新エラー: ${e.message}`);
     }
   }
 }
 
 // 大学データシリアル番号のインクリメント（設定シートセルB5の整数値をインクリメントする）
-function incrementUniversitySerial() {
+function incrementUniversitySerial_() {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(DATA_SHEETS.SETTINGS.SHEET);
   if (!sheet) {
     throw new Error('設定シートが見つかりません');
@@ -314,42 +314,42 @@ function incrementUniversitySerial() {
   serialCell.setValue(newSerial);
   SpreadsheetApp.flush();
   try {
-    warmUpCache(DATA_SHEETS.SETTINGS.SHEET);
+    warmUpCache_(DATA_SHEETS.SETTINGS.SHEET);
   } catch (e) {
-    logErrorToSheet('warmUpCache(SETTINGS)', e.message, e.stack);
+    logErrorToSheet_('warmUpCache_(SETTINGS)', e.message, e.stack);
     console.error('設定シートキャッシュ更新エラー: ' + e);
   }
   return newSerial;
 }
 
 // キャッシュ更新トリガーの設定
-function setupTriggers() {
+function setupTriggers_() {
   const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
   // 既存のトリガーを削除（重複防止）
   const triggers = ScriptApp.getProjectTriggers();
   triggers.forEach(trigger => {
     const handlerFunction = trigger.getHandlerFunction();
-    if (handlerFunction === 'onEdit' || handlerFunction === 'onChange' || handlerFunction === 'warmUpAllCache' || handlerFunction === 'deleteMarkedRows') {
+    if (handlerFunction === 'onEdit_' || handlerFunction === 'onChange_' || handlerFunction === 'warmUpAllCache_' || handlerFunction === 'deleteMarkedRows_') {
       ScriptApp.deleteTrigger(trigger);
     }
   });
   // onEdit トリガー（編集時）
-  ScriptApp.newTrigger('onEdit')
+  ScriptApp.newTrigger('onEdit_')
     .forSpreadsheet(spreadsheet)
     .onEdit()
     .create();
   // onChange トリガー（変更時）
-  ScriptApp.newTrigger('onChange')
+  ScriptApp.newTrigger('onChange_')
     .forSpreadsheet(spreadsheet)
     .onChange()
     .create();
   // 3時間ごとのキャッシュ更新トリガー
-  ScriptApp.newTrigger('warmUpAllCache')
+  ScriptApp.newTrigger('warmUpAllCache_')
     .timeBased()
     .everyHours(3)
     .create();
   // deleteMarkedRows
-  ScriptApp.newTrigger('deleteMarkedRows')
+  ScriptApp.newTrigger('deleteMarkedRows_')
     .timeBased()
     .everyHours(3)
     .create();
@@ -382,7 +382,7 @@ function getInitialData() {
     ];
     // キャッシュを活用してデータを取得
     // 定義オブジェクトの配列を直接渡す
-    const dataList = getBatchSheetDataWithCache(targetSheets);
+    const dataList = getBatchSheetDataWithCache_(targetSheets);
     // データの抽出 (値がない場合は空配列)
     // 1行目はヘッダーなので、2行目以降のデータを取得
     const examTypeOptions = (dataList[0] || []).slice(1).map(row => row[0] || '');
@@ -391,8 +391,8 @@ function getInitialData() {
     const studentData = allStudentsData.find(row => row[STUDENT_DATA.MAIL_ADDR] === myMailAddress);
     const allTeachersData = dataList[3] || [];  // 直接配列として扱う
     const teacherData = allTeachersData.find(row => row[TEACHER_DATA.MAIL_ADDR] === myMailAddress);
-    // 設定データの取得 (getBatchSheetDataWithCacheでキャッシュ済み)
-    const settings = getSettings();
+    // 設定データの取得 (getBatchSheetDataWithCache_でキャッシュ済み)
+    const settings = getSettings_();
     let allData = {};
     if (studentData) {
       // 生徒モード
@@ -454,7 +454,7 @@ function getInitialData() {
     }
     return JSON.stringify(allData);
   } catch (e) {
-    logErrorToSheet('getInitialData', e.message, e.stack);
+    logErrorToSheet_('getInitialData', e.message, e.stack);
     console.error('getInitialDataでエラー: ' + e);
     //    throw new Error('作成者に連絡してください。' + e.message); // デバッグ用
     throw new Error('作成者に連絡してください。');
@@ -466,15 +466,15 @@ function getInitialData() {
 //--------------------------------------------------------------------------------
 // 生徒一覧取得（教員モード用） - API使用
 function getStudentsList() {
-  if (!isTeacherUser(Session.getActiveUser().getEmail())) {
+  if (!isTeacherUser_(Session.getActiveUser().getEmail())) {
     throw new Error("権限がありません。教員アカウントでアクセスしてください。");
   }  
   try {
     // キャッシュ確認
-    const allStudentsData = getSheetDataApiWithCache(DATA_SHEETS.STUDENTS) || [];
+    const allStudentsData = getSheetDataApiWithCache_(DATA_SHEETS.STUDENTS) || [];
     return JSON.stringify(allStudentsData.slice(1)); // ヘッダーを除去して返却
   } catch (e) {
-    logErrorToSheet('getStudentsList', e.message, e.stack);
+    logErrorToSheet_('getStudentsList', e.message, e.stack);
     console.error('getStudentsListでエラー: ' + e);
     throw new Error('作成者に連絡してください。');
   }
@@ -484,7 +484,7 @@ function getStudentsList() {
 function getUniversityDataList() {
   try {
     // 検索用（軽量）データを取得
-    const data = getSheetDataApi(DATA_SHEETS.DAIGAKU_SEARCH).slice(1);
+    const data = getSheetDataApi_(DATA_SHEETS.DAIGAKU_SEARCH).slice(1);
     const jsonString = JSON.stringify(data);
     // JSON文字列をBlobに変換してgzip圧縮
     const blob = Utilities.newBlob(jsonString, 'text/plain', 'data.json');
@@ -494,7 +494,7 @@ function getUniversityDataList() {
     const base64 = Utilities.base64Encode(compressedBytes);
     return base64;
   } catch (e) {
-    logErrorToSheet('getUniversityDataList', e.message, e.stack);
+    logErrorToSheet_('getUniversityDataList', e.message, e.stack);
     console.error('getUniversityDataListでエラー: ' + e);
     throw new Error('作成者に連絡してください。');
   }
@@ -505,7 +505,7 @@ function getUniversityDataList() {
 //--------------------------------------------------------------------------------
 // 受験データのみの送信 (更新後など) - API使用
 function getExamDataList(mailAddr = Session.getActiveUser().getEmail()) {
-  if (!isValidUser(mailAddr)) {
+  if (!isValidUser_(mailAddr)) {
     throw new Error("不正なアクセスです。他人の受験データは閲覧できません。");
   }
   try {
@@ -520,7 +520,7 @@ function getExamDataList(mailAddr = Session.getActiveUser().getEmail()) {
     // 注意：DEL_FLAGとSHINGAKUは文字列のままフロントエンドに渡される
     return JSON.stringify(examData);
   } catch (e) {
-    logErrorToSheet('getExamDataList', e.message, e.stack);
+    logErrorToSheet_('getExamDataList', e.message, e.stack);
     console.error('getExamDataListでエラー: ' + e);
     throw new Error('作成者に連絡してください。');
   }
@@ -531,13 +531,13 @@ function getExamDataList(mailAddr = Session.getActiveUser().getEmail()) {
 // 戻り値: JSON文字列 { "メールアドレス": [受験校数, 合格数, "進学先名"], ... }
 function getSubmissionSummary() {
   try {
-    if (!isTeacherUser(Session.getActiveUser().getEmail())) {
+    if (!isTeacherUser_(Session.getActiveUser().getEmail())) {
       throw new Error('権限がありません。');
     }
-    const req = makeSheetApiRequest(DATA_SHEETS.JUKEN_DB);
+    const req = makeSheetApiRequest_(DATA_SHEETS.JUKEN_DB);
     const response = Sheets.Spreadsheets.Values.get(req.id, req.range);
     const rows = (response.values || []).slice(1); // ヘッダー行を除去
-    const passSet = getPassResultSet();
+    const passSet = getPassResultSet_();
     const summary = {};
     rows.forEach(row => {
       if (isTrue(row[EXAM_DATA.DEL_FLAG])) return; // 論理削除済みは除外
@@ -551,7 +551,7 @@ function getSubmissionSummary() {
     });
     return JSON.stringify(summary);
   } catch (e) {
-    logErrorToSheet('getSubmissionSummary', e.message, e.stack);
+    logErrorToSheet_('getSubmissionSummary', e.message, e.stack);
     console.error('getSubmissionSummaryでエラー: ' + e);
     if (e.message && e.message.includes('権限')) {
       throw e;
@@ -564,11 +564,11 @@ function getSubmissionSummary() {
 // 受験データの保存 (バリデーション付き・最適化版)
 //
 function sendExamData(strJuken, mailAddr = Session.getActiveUser().getEmail()) {
-  if (!isValidUser(mailAddr)) { // バリデーション
+  if (!isValidUser_(mailAddr)) { // バリデーション
     throw new Error("保存権限がありません。不正なアクセスの可能性があります。");
   }
-  const settings = getSettings();
-  if (!isTeacherUser() && String(settings.inputEnable).toLowerCase() !== "true") {
+  const settings = getSettings_();
+  if (!isTeacherUser_() && String(settings.inputEnable).toLowerCase() !== "true") {
     throw new Error("現在は入力期間外のため、データを保存できません。");
   }
   //const examInputData = JSON.parse(strJuken) || [];
@@ -576,7 +576,7 @@ function sendExamData(strJuken, mailAddr = Session.getActiveUser().getEmail()) {
   // 大学コードが空の行は登録対象外（保存せず、バリデーション・登録数にも含めない）
   const examInputData = Array.isArray(parsedInput) ? parsedInput.filter(row => row && String(row[EXAM_DATA.DAIGAKU_CODE] ?? '').trim() !== '') : parsedInput;
   const activeExamData = examInputData.filter(row => isTrue(row[EXAM_DATA.DEL_FLAG]) !== true); // 削除フラグが立っていないデータのみを抽出してバリデーション
-  validateInputData(activeExamData);
+  validateInputData_(activeExamData);
   const currentDate = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm:ss');
   const lock = LockService.getDocumentLock();
   let hasLock = false;
@@ -730,7 +730,7 @@ function sendExamData(strJuken, mailAddr = Session.getActiveUser().getEmail()) {
     // ===== STEP 5: 最新データを返却 =====
     return getExamDataList(mailAddr);
   } catch (e) {
-    logErrorToSheet('sendExamData', e.message, e.stack);
+    logErrorToSheet_('sendExamData', e.message, e.stack);
     console.error('sendExamDataでエラー: ' + e);
     if (e.message && e.message.includes('他のユーザーが編集中')) {
       throw e;
@@ -757,9 +757,9 @@ function sendExamData(strJuken, mailAddr = Session.getActiveUser().getEmail()) {
 // 受験校が PDF_ROWS_PER_PAGE を超える場合は、テンプレートシートをページ数分複製し、ページごとに別のPDFとして添付する
 function sendPdf(mailAddr = Session.getActiveUser().getEmail()) {
 
-  const timer = createLapTimer('sendPdf'); // 計測：各工程の所要時間
+  const timer = createLapTimer_('sendPdf'); // 計測：各工程の所要時間
 
-  if (!isValidUser(mailAddr)) {
+  if (!isValidUser_(mailAddr)) {
     throw new Error("不正なアクセスです。他人のPDFは発行できません。");
   }
 
@@ -795,7 +795,7 @@ function sendPdf(mailAddr = Session.getActiveUser().getEmail()) {
     studentData.push(sheetStudents.getRange(1, 1, 1, colsStudent).getValues().flat());
     studentData.push(sheetStudents.getRange(idx + 1, 1, 1, colsStudent).getValues().flat());
     // 受験データ（対象の生徒の行だけを取得し、論理削除の行を除く）
-    const examResult = getExamRowsByMailAddr(mailAddr);
+    const examResult = getExamRowsByMailAddr_(mailAddr);
     const examData = examResult.rows.filter(row => isTrue(row[EXAM_DATA.DEL_FLAG]) !== true);
 
     timer.lap(`受験校DB検索・取得（全${examResult.scanned}行 → ${examData.length}校）`);
@@ -805,7 +805,7 @@ function sendPdf(mailAddr = Session.getActiveUser().getEmail()) {
       throw new Error(`受験校数が上限（${PDF_ROWS_PER_PAGE * PDF_MAX_PAGES}校）を超えているため、調査書交付願を作成できません。`);
     }
     // 大学データ（受験校の大学コードに該当する行だけを取得）
-    const universityResult = getUniversityRowsByCodes(examData.map(row => row[EXAM_DATA.DAIGAKU_CODE]));
+    const universityResult = getUniversityRowsByCodes_(examData.map(row => row[EXAM_DATA.DAIGAKU_CODE]));
     const universityRows = universityResult.rows;
 
     timer.lap(`大学データ検索・取得（全${universityResult.scanned}行 → ${universityRows.length}件）`);
@@ -820,7 +820,7 @@ function sendPdf(mailAddr = Session.getActiveUser().getEmail()) {
       timer.lap(`p${p + 1} テンプレート複製`);
 
       const offset = p * PDF_ROWS_PER_PAGE;
-      fillPdfPage(sheetPage, crrDate, studentData, examData.slice(offset, offset + PDF_ROWS_PER_PAGE), universityRows, offset);
+      fillPdfPage_(sheetPage, crrDate, studentData, examData.slice(offset, offset + PDF_ROWS_PER_PAGE), universityRows, offset);
 
       timer.lap(`p${p + 1} データ書込`);
 
@@ -830,12 +830,12 @@ function sendPdf(mailAddr = Session.getActiveUser().getEmail()) {
     timer.lap('設定取得');
 
     // メール送信
-    const settings = getSettings();
+    const settings = getSettings_();
     const title = `${settings.mailTitle || settings.pageTitle}-${studentData[1][STUDENT_DATA.NAME]}`; // 件名: メール件名（設定シート7行目）。空欄のときはページタイトル
     const message = settings.mailMessage;
     const attachmentfiles = [];
     sheetIds.forEach((gid, i) => {
-      const blob = createSheetPDF(ssName, ssOutputID, gid, true);
+      const blob = createSheetPDF_(ssName, ssOutputID, gid, true);
       attachmentfiles.push(pageCount > 1 ? blob.setName(`${ssName}_${i + 1}.pdf`) : blob);
 
       timer.lap(`p${i + 1} PDF出力`);
@@ -849,7 +849,7 @@ function sendPdf(mailAddr = Session.getActiveUser().getEmail()) {
     timer.lap('メール送信');
 
   } catch (e) {
-    logErrorToSheet('sendPdf', e.message, e.stack);
+    logErrorToSheet_('sendPdf', e.message, e.stack);
     console.error('sendPdfでエラー: ' + e);
     if (e.message && (e.message.includes('学籍データに対象') || e.message.includes('受験校数が上限'))) {
       throw e;
@@ -875,10 +875,10 @@ function sendPdf(mailAddr = Session.getActiveUser().getEmail()) {
 // スプレッドシートのPDF化ヘルパー
 // PDFテンプレートの1シート（1ページ分）に、日時・生徒情報・受験データを書き込む
 // offset: このページの先頭が全体の何校目か（0始まり）
-function fillPdfPage(sheet, crrDate, studentData, pageExamData, universityRows, offset) {
+function fillPdfPage_(sheet, crrDate, studentData, pageExamData, universityRows, offset) {
   // 2ページ目以降は番号を振り直す（2ページ目は31〜、3ページ目は61〜）
   if (offset > 0) {
-    const numberCol = PDF_NUMBER_COL || findPdfNumberCol(sheet);
+    const numberCol = PDF_NUMBER_COL || findPdfNumberCol_(sheet);
     if (numberCol > 0) {
       const numbers = Array.from({ length: PDF_ROWS_PER_PAGE }, (_, i) => [offset + i + 1]);
       sheet.getRange(11, numberCol, PDF_ROWS_PER_PAGE, 1).setValues(numbers);
@@ -893,7 +893,7 @@ function fillPdfPage(sheet, crrDate, studentData, pageExamData, universityRows, 
   const pRange = sheet.getRange('G4:P8');
   let setDataList = pRange.getValues();
   for (let i = 0; i < studentData[0].length; i++) {
-    setDataList = setDataList.map(record => record.map(value => String(value).replace('${' + studentData[0][i] + '}', convertIfDate(studentData[1][i], 'yyyy/MM/dd'))));
+    setDataList = setDataList.map(record => record.map(value => String(value).replace('${' + studentData[0][i] + '}', convertIfDate_(studentData[1][i], 'yyyy/MM/dd'))));
   }
   pRange.setNumberFormat('@');
   pRange.setValues(setDataList);
@@ -917,7 +917,7 @@ function fillPdfPage(sheet, crrDate, studentData, pageExamData, universityRows, 
 
 // テンプレートの番号列（11〜40行目が 1〜30 の連番になっている列）の列番号（1始まり）を返す。見つからなければ 0
 // ※ 受験データを書き込む前のシートで呼ぶこと
-function findPdfNumberCol(sheet) {
+function findPdfNumberCol_(sheet) {
   const lastCol = Math.min(sheet.getLastColumn(), 26);
   if (lastCol < 1) return 0;
   const values = sheet.getRange(11, 1, PDF_ROWS_PER_PAGE, lastCol).getValues();
@@ -935,7 +935,7 @@ function findPdfNumberCol(sheet) {
 }
 
 // スプレッドシートのPDF化ヘルパー（指定シート gid を1ページ分のPDFにする）
-function createSheetPDF(ssName, ssID, sheetID, portrait) {
+function createSheetPDF_(ssName, ssID, sheetID, portrait) {
   const token = ScriptApp.getOAuthToken();
   const pdfoptions = `&format=pdf&portrait=${portrait}&size=A4&fitw=true&gridlines=false`;
   const url = `https://docs.google.com/spreadsheets/d/${ssID}/export?gid=${sheetID}${pdfoptions}`;
@@ -954,8 +954,8 @@ function createSheetPDF(ssName, ssID, sheetID, portrait) {
 // 4. 設定・権限・バリデーション (Settings, Authorization & Validation)
 //================================================================================
 // 設定データの取得
-function getSettings() {
-  const values = (getSheetDataApiWithCache(DATA_SHEETS.SETTINGS) || []).slice(1);
+function getSettings_() {
+  const values = (getSheetDataApiWithCache_(DATA_SHEETS.SETTINGS) || []).slice(1);
   return {
     pageTitle: values[0] ? values[0][1] : "",
     inputMax: values[1] ? values[1][1] : 0,
@@ -968,9 +968,9 @@ function getSettings() {
 }
 
 // 合格扱いの合否名Setを取得（合否選択肢シートのB列フラグ=1の行）
-function getPassResultSet() {
+function getPassResultSet_() {
   if (passResultSet) return passResultSet;
-  const rows = (getSheetDataApiWithCache(DATA_SHEETS.SEL_GOUHI) || []).slice(1); // ヘッダー除去
+  const rows = (getSheetDataApiWithCache_(DATA_SHEETS.SEL_GOUHI) || []).slice(1); // ヘッダー除去
   passResultSet = new Set(
     rows
       .filter(row => String(row[GOUHI_DATA.RESULT_FLAG] ?? '').trim() === RESULT_FLAG_VALUE.PASS) // 末尾の空セルは省略されるため ?? で保護
@@ -981,27 +981,27 @@ function getPassResultSet() {
 }
 
 // 指定のメールアドレスが教員（職員データに登録済み）かを判定
-function isTeacherUser(mailAddr = Session.getActiveUser().getEmail()) {
-  const allTeachersData = (getSheetDataApiWithCache(DATA_SHEETS.TEACHERS) || []).slice(1);
+function isTeacherUser_(mailAddr = Session.getActiveUser().getEmail()) {
+  const allTeachersData = (getSheetDataApiWithCache_(DATA_SHEETS.TEACHERS) || []).slice(1);
   return allTeachersData.some(row => row[TEACHER_DATA.MAIL_ADDR] === mailAddr);
 }
 
 // 権限チェック用ヘルパー (本人が操作しているか、または教員が操作しているかを確認)
-function isValidUser(targetMailAddr) {
+function isValidUser_(targetMailAddr) {
   const currentUser = Session.getActiveUser().getEmail();
   // 1. 自分自身のデータを保存しようとしている場合はOK
   if (currentUser === targetMailAddr) {
     return true;
   }
   // 2. 他人のデータを保存しようとしている場合、実行者が「教員」かチェック
-  return isTeacherUser(currentUser);
+  return isTeacherUser_(currentUser);
 }
 
 // 入力データ整合性チェック用ヘルパー
-function validateInputData(data) {
-  const maxCount = getSettings().inputMax;
-  const allowedResults = (getSheetDataApiWithCache(DATA_SHEETS.SEL_GOUHI) || []).slice(1).map(row => row[GOUHI_DATA.RESULT] || "");
-  const allowedTypes = (getSheetDataApiWithCache(DATA_SHEETS.SEL_KEITAI) || []).slice(1).map(row => row[0] || "");
+function validateInputData_(data) {
+  const maxCount = getSettings_().inputMax;
+  const allowedResults = (getSheetDataApiWithCache_(DATA_SHEETS.SEL_GOUHI) || []).slice(1).map(row => row[GOUHI_DATA.RESULT] || "");
+  const allowedTypes = (getSheetDataApiWithCache_(DATA_SHEETS.SEL_KEITAI) || []).slice(1).map(row => row[0] || "");
   if (!Array.isArray(data)) {
     throw new Error("データ形式が不正です。");
   }
@@ -1026,7 +1026,7 @@ function validateInputData(data) {
 // キャッシュへの安全な保存
 // CacheService は1キーあたり100KBまで。超過などで put が失敗しても処理は継続する（その場合は毎回シートから取得）
 // 失敗時は、古い値が残って参照され続けるのを防ぐため、該当キーを削除する
-function putCacheSafe(cache, key, data, ttlSec = 21600) { // 既定6時間
+function putCacheSafe_(cache, key, data, ttlSec = 21600) { // 既定6時間
   try {
     cache.put(key, JSON.stringify(data), ttlSec);
     return true;
@@ -1042,7 +1042,7 @@ function putCacheSafe(cache, key, data, ttlSec = 21600) { // 既定6時間
 }
 
 // 複数シートデータの取得（キャッシュ付き・バッチ取得）
-function getBatchSheetDataWithCache(sheetDefs) {
+function getBatchSheetDataWithCache_(sheetDefs) {
   const cache = CacheService.getScriptCache();
   const results = new Array(sheetDefs.length);
   const fetchIndices = [];
@@ -1062,7 +1062,7 @@ function getBatchSheetDataWithCache(sheetDefs) {
     } else {
       fetchIndices.push(index);
       // APIリクエスト情報を生成
-      const req = makeSheetApiRequest(def);
+      const req = makeSheetApiRequest_(def);
       fetchRanges.push(req.range);
     }
   });
@@ -1084,22 +1084,22 @@ function getBatchSheetDataWithCache(sheetDefs) {
         // そのままキャッシュしてOK
         const def = sheetDefs[originalIndex];
         const cacheKey = def.SHEET;
-        putCacheSafe(cache, cacheKey, data); // 6時間（100KB超などで失敗しても続行）
+        putCacheSafe_(cache, cacheKey, data); // 6時間（100KB超などで失敗しても続行）
       });
     } catch (e) {
-      logErrorToSheet('getBatchSheetDataWithCache', e.message, e.stack);
-      console.error('getBatchSheetDataWithCacheでエラー: ' + e);
+      logErrorToSheet_('getBatchSheetDataWithCache_', e.message, e.stack);
+      console.error('getBatchSheetDataWithCache_でエラー: ' + e);
       throw new Error("データの一括取得に失敗しました。");
     }
   }
   return results;
 }
 
-// シートデータの取得キャッシュ付き（getBatchSheetDataWithCacheに統合を検討すべきだが一旦維持）
+// シートデータの取得キャッシュ付き（getBatchSheetDataWithCache_に統合を検討すべきだが一旦維持）
 // ※ 引数を sheetName から sheetDef に変更
 // シートデータの取得キャッシュ付き
 // ※ 引数は sheetDef オブジェクト必須
-function getSheetDataApiWithCache(sheetDef) {
+function getSheetDataApiWithCache_(sheetDef) {
   const cache = CacheService.getScriptCache();
   const cacheKey = sheetDef.SHEET; // 単純化のためシート名をキーにする
   const cached = cache.get(cacheKey);
@@ -1111,23 +1111,23 @@ function getSheetDataApiWithCache(sheetDef) {
     }
     return data;
   }
-  const data = getSheetDataApi(sheetDef);
+  const data = getSheetDataApi_(sheetDef);
   // データがあればキャッシュ（空配列はキャッシュしない方が安全？）
   if (data && data.length > 0) {
-    putCacheSafe(cache, cacheKey, data); // 6時間（100KB超などで失敗しても続行）
+    putCacheSafe_(cache, cacheKey, data); // 6時間（100KB超などで失敗しても続行）
   }
   return data;
 }
 
 // シートデータの取得（共通化）
-function getSheetDataApi(sheetDef) {
+function getSheetDataApi_(sheetDef) {
   try {
-    const req = makeSheetApiRequest(sheetDef);
+    const req = makeSheetApiRequest_(sheetDef);
     // Values.get は範囲指定がないと全範囲、A:Bならその列を全行取得
     const response = Sheets.Spreadsheets.Values.get(req.id, req.range);
     return response.values || [];
   } catch (e) {
-    logErrorToSheet('getSheetDataApi', e.message, e.stack);
+    logErrorToSheet_('getSheetDataApi_', e.message, e.stack);
     console.error(e);
     // エラー時は空配列を返すか、エラーを投げるか
     // 呼び出し元の期待値に合わせる（空配列）
@@ -1136,7 +1136,7 @@ function getSheetDataApi(sheetDef) {
 }
 
 // 指定シートの1列（例: 'B'）を、書式なしの値で全行取得する（Sheets API）。空セルは '' にする。
-function getColumnValuesApi(sheetName, colLetter) {
+function getColumnValuesApi_(sheetName, colLetter) {
   const ssId = SpreadsheetApp.getActiveSpreadsheet().getId();
   const res = Sheets.Spreadsheets.Values.get(ssId, `'${sheetName}'!${colLetter}:${colLetter}`, { valueRenderOption: 'UNFORMATTED_VALUE' });
   return (res.values || []).map(r => r[0] ?? '');
@@ -1144,7 +1144,7 @@ function getColumnValuesApi(sheetName, colLetter) {
 
 // 指定した行番号（1始まり）の行を、A列〜lastColLetter列まで、書式なしの値でまとめて取得する（batchGet）。
 // 返す配列は rowNumbers と同じ順で、各行は列数ぶんに補完する（末尾の空セルは API が省略するため）。
-function getRowsByNumbersApi(sheetName, rowNumbers, lastColLetter, colCount) {
+function getRowsByNumbersApi_(sheetName, rowNumbers, lastColLetter, colCount) {
   const ssId = SpreadsheetApp.getActiveSpreadsheet().getId();
   const CHUNK = 40; // GET のURLが長くなりすぎないよう、範囲数を区切る
   const rows = [];
@@ -1162,47 +1162,47 @@ function getRowsByNumbersApi(sheetName, rowNumbers, lastColLetter, colCount) {
 
 // シートの日付のシリアル値（1899-12-30 からの日数）を、スプレッドシートのタイムゾーンの0時の Date に変換する。
 // ※ SpreadsheetApp の getValues() が返す日付セルと同じ値にするため（PDFテンプレートの表示形式を変えないため）
-function serialToDate(serial, timeZone) {
+function serialToDate_(serial, timeZone) {
   const ymd = Utilities.formatDate(new Date(Date.UTC(1899, 11, 30) + Math.floor(serial) * 86400000), 'UTC', 'yyyy-MM-dd');
   return Utilities.parseDate(ymd, timeZone, 'yyyy-MM-dd');
 }
 
 // 受験校DBから、指定メールアドレスの行（論理削除の行を含む）だけを取得する。
 // 戻り値: { rows: 該当行の配列（シート上の順）, scanned: 検索した行数 }
-function getExamRowsByMailAddr(mailAddr) {
-  const mailCol = getColumnValuesApi(DATA_SHEETS.JUKEN_DB.SHEET, 'B');
+function getExamRowsByMailAddr_(mailAddr) {
+  const mailCol = getColumnValuesApi_(DATA_SHEETS.JUKEN_DB.SHEET, 'B');
   const rowNumbers = [];
   mailCol.forEach((value, i) => {
     if (i > 0 && value === mailAddr) rowNumbers.push(i + 1); // i=0 はヘッダー行
   });
-  const rows = getRowsByNumbersApi(DATA_SHEETS.JUKEN_DB.SHEET, rowNumbers, 'H', DATA_SHEETS.JUKEN_DB.COLS);
+  const rows = getRowsByNumbersApi_(DATA_SHEETS.JUKEN_DB.SHEET, rowNumbers, 'H', DATA_SHEETS.JUKEN_DB.COLS);
   return { rows: rows, scanned: mailCol.length };
 }
 
 // 大学データから、指定した大学コードの行だけを取得する（コードが重複する場合は最初の行）。
 // 戻り値: { rows: 行の配列（UNIVERSITY_DATA の列順）, scanned: 検索した行数 }
 // 日付列（入試日・発表日・手続き締切）が日付セルの場合は Date に変換して返す。
-function getUniversityRowsByCodes(codes) {
+function getUniversityRowsByCodes_(codes) {
   const wanted = new Set(codes.map(code => String(code)));
-  const codeCol = getColumnValuesApi(DATA_SHEETS.DAIGAKU.SHEET, getColLetter(UNIVERSITY_DATA.CODE + 1));
+  const codeCol = getColumnValuesApi_(DATA_SHEETS.DAIGAKU.SHEET, getColLetter_(UNIVERSITY_DATA.CODE + 1));
   const rowNumByCode = new Map();
   codeCol.forEach((value, i) => {
     if (i === 0) return; // ヘッダー行
     const key = String(value);
     if (wanted.has(key) && !rowNumByCode.has(key)) rowNumByCode.set(key, i + 1);
   });
-  const rows = getRowsByNumbersApi(DATA_SHEETS.DAIGAKU.SHEET, [...rowNumByCode.values()], getColLetter(DATA_SHEETS.DAIGAKU.COLS), DATA_SHEETS.DAIGAKU.COLS);
+  const rows = getRowsByNumbersApi_(DATA_SHEETS.DAIGAKU.SHEET, [...rowNumByCode.values()], getColLetter_(DATA_SHEETS.DAIGAKU.COLS), DATA_SHEETS.DAIGAKU.COLS);
   const timeZone = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
   rows.forEach(row => {
     UNIVERSITY_DATE_COLS.forEach(c => { // 入試日・発表日・手続き締切（日付セルは書式なしの値だと数値で返るため Date に戻す）
-      if (typeof row[c] === 'number') row[c] = serialToDate(row[c], timeZone);
+      if (typeof row[c] === 'number') row[c] = serialToDate_(row[c], timeZone);
     });
   });
   return { rows: rows, scanned: codeCol.length };
 }
 
 // キャッシュの強制更新
-function warmUpCache(sheetName) {
+function warmUpCache_(sheetName) {
   const cache = CacheService.getScriptCache();
   const cacheKey = sheetName;
   /* sheetName string -> sheetDef object conversion for cache updates */
@@ -1210,15 +1210,15 @@ function warmUpCache(sheetName) {
   if (!sheetDef) {
     sheetDef = { SHEET: sheetName, COLS: 0 };
   }
-  const data = getSheetDataApi(sheetDef);
-  if (!putCacheSafe(cache, cacheKey, data)) { // 6時間
-    logErrorToSheet('warmUpCache', `キャッシュの保存に失敗しました: ${sheetName}`, '100KBを超えている可能性があります。');
+  const data = getSheetDataApi_(sheetDef);
+  if (!putCacheSafe_(cache, cacheKey, data)) { // 6時間
+    logErrorToSheet_('warmUpCache_', `キャッシュの保存に失敗しました: ${sheetName}`, '100KBを超えている可能性があります。');
   }
   return data;
 }
 
 // 全キャッシュの強制更新
-function warmUpAllCache() {
+function warmUpAllCache_() {
   const targetSheets = [
     DATA_SHEETS.SETTINGS.SHEET,
     DATA_SHEETS.TEACHERS.SHEET,
@@ -1227,7 +1227,7 @@ function warmUpAllCache() {
     DATA_SHEETS.SEL_KEITAI.SHEET
   ];
   targetSheets.forEach(sheetName => {
-    warmUpCache(sheetName);
+    warmUpCache_(sheetName);
   });
   try {
     const ui = SpreadsheetApp.getUi();
@@ -1245,7 +1245,7 @@ function warmUpAllCache() {
 // 6. 管理者・メンテナンス用関数 ※ メニューバーから実行される関数群
 //================================================================================
 // 校内DB用データの生成
-function createData() { // API不使用のためboolean対策なし
+function createData_() { // API不使用のためboolean対策なし
   const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
   const sheetDB = activeSpreadsheet.getSheetByName(DATA_SHEETS.KOUNAI_DB.SHEET);
   const universitySheet = activeSpreadsheet.getSheetByName(DATA_SHEETS.DAIGAKU.SHEET);
@@ -1291,14 +1291,14 @@ function createData() { // API不使用のためboolean対策なし
 }
 
 // 削除マークのついた行を完全削除
-function queryDeleteMarkedRows() {
+function queryDeleteMarkedRows_() {
   const ui = SpreadsheetApp.getUi();
   const dialogResult = ui.alert("確認", "削除マークの付いた行を完全に削除します。よろしいですか？", ui.ButtonSet.YES_NO);
   if (dialogResult !== ui.Button.YES) return;
-  deleteMarkedRows();
+  deleteMarkedRows_();
 }
 
-function deleteMarkedRows() { // 削除フラグ付きを一括削除（再書き込み）
+function deleteMarkedRows_() { // 削除フラグ付きを一括削除（再書き込み）
   const lock = LockService.getDocumentLock(); // スプレッドシート単位でロック
   try {
     lock.waitLock(120000); // 120秒待機
@@ -1318,8 +1318,8 @@ function deleteMarkedRows() { // 削除フラグ付きを一括削除（再書�
       examDataSheet.getRange(1, 1, newValues.length, newValues[0].length).setValues(newValues);
     }
   } catch (e) {
-    logErrorToSheet('deleteMarkedRows', e.message, e.stack);
-    console.error('deleteMarkedRowsでエラーまたはロックタイムアウト: ' + e);
+    logErrorToSheet_('deleteMarkedRows_', e.message, e.stack);
+    console.error('deleteMarkedRows_でエラーまたはロックタイムアウト: ' + e);
     throw new Error('削除処理に失敗しました。時間をおいて再度お試しください。' + e.message);
   } finally {
     SpreadsheetApp.flush();
@@ -1328,7 +1328,7 @@ function deleteMarkedRows() { // 削除フラグ付きを一括削除（再書�
 }
 
 // 大学データのクリア
-function clearUniversityData() {
+function clearUniversityData_() {
   const ui = SpreadsheetApp.getUi();
   const dialogResult = ui.alert("確認", "大学データを消去します。\n\nよろしいですか？", ui.ButtonSet.YES_NO);
   if (dialogResult !== ui.Button.YES) return;
@@ -1340,7 +1340,7 @@ function clearUniversityData() {
 }
 
 // Benesseデータのインポート
-function importUniversityData() {
+function importUniversityData_() {
   const ui = SpreadsheetApp.getUi();
   const dialogResult = ui.alert("確認", "現在のシートから大学データを追記ます。\n既存のデータは上書きされます。\n\nよろしいですか？", ui.ButtonSet.YES_NO);
   if (dialogResult !== ui.Button.YES) return;
@@ -1366,7 +1366,7 @@ function importUniversityData() {
   const isCalendar = benesseDataRows[0][BENESSE_DATA.DAY_NYUSHI] === '入試日' ? true : false
   benesseDataRows.shift();
   // 基準年度の計算
-  const baseYear = calculateBaseYear(new Date());
+  const baseYear = calculateBaseYear_(new Date());
   const appendData = [];
   benesseDataRows.forEach(row => {
     const rowData = new Array(UNIVERSITY_HEADER.length).fill(''); // UNIVERSITY_DATA の列順
@@ -1392,7 +1392,7 @@ function importUniversityData() {
       let scheduleArray = row.splice(BENESSE_DATA.DAY_SHIMEKIRI_WEB, 7);
       scheduleArray.splice(3, 1); // 不要な列(Window?)を除去
       scheduleArray.forEach((str, i) => { // Web締切〜手続き締切の順に、UNIVERSITY_DATA の列へ格納
-        rowData[UNIVERSITY_DATA.DEADLINE_WEB + i] = formatBenesseDate(str, baseYear);
+        rowData[UNIVERSITY_DATA.DEADLINE_WEB + i] = formatBenesseDate_(str, baseYear);
       });
     }
     const existRow = universityMap.get(rowData[UNIVERSITY_DATA.CODE])
@@ -1408,7 +1408,7 @@ function importUniversityData() {
   universitySheet.appendRow(UNIVERSITY_HEADER);
   universitySheet.getRange(2, 1, universityDataRows.length, UNIVERSITY_HEADER.length).setValues(universityDataRows);
   // シリアル番号の更新
-  incrementUniversitySerial();
+  incrementUniversitySerial_();
   ui.alert("完了", "インポートが完了しました。");
 }
 
@@ -1416,7 +1416,7 @@ function importUniversityData() {
 // 7. エラーログ
 //================================================================================
 // エラーログの記録
-function logErrorToSheet(type, message, detail) {
+function logErrorToSheet_(type, message, detail) {
   const lock = LockService.getScriptLock();
   let hasLock = false;
   try {

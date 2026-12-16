@@ -26,10 +26,11 @@
   //================================================================================
   // 1. グローバル定義（設定・状態・DOMキャッシュ）
   //================================================================================
-  // サーバーから受け取る列定義（列名 → 列番号）。生徒データ・受験データの添字参照に使う。
+  // サーバーから受け取る列定義（列名 → 列番号）。生徒データ・受験データ・大学データの添字参照に使う。
   const arrDef = {
     STUDENT_DATA: {},
     EXAM_DATA: {},
+    UNIVERSITY_DATA: {}, // 大学データ（検索用の [コード, 大学名]）の列定義
   }
 
   // アプリケーション設定・サーバーから受け取ったデータの保持場所。
@@ -330,6 +331,7 @@ function setSelectedStudentInfo(student) {
     config.myMailAddress = allData.myMailAddress || "";
     arrDef.STUDENT_DATA = allData.studentStructure || {};
     arrDef.EXAM_DATA = allData.examStructure || {};
+    arrDef.UNIVERSITY_DATA = allData.universityStructure || {};
     config.userRole = allData.userRole || "";
     config.examMaxInputCount = allData.examMaxCount || 0;
     config.examTypeOptions = allData.examTypeOptions || [];
@@ -630,7 +632,7 @@ function setSelectedStudentInfo(student) {
   // 解凍済みの大学データ（JSON）を config と universityMap に反映し、検索ボタンを有効にする。
   function onUniversityDataReceived(str) {
     config.universityCodeList = JSON.parse(str) || [];
-    config.universityCodeList.forEach(drow => universityMap.set(String(drow[0]), drow[1]));
+    config.universityCodeList.forEach(drow => universityMap.set(String(drow[arrDef.UNIVERSITY_DATA.CODE]), drow[arrDef.UNIVERSITY_DATA.NAME]));
     status.isUniversityCodeLoading = false;
     disableSearchButton(false);
     setStatusMessage('');
@@ -746,12 +748,10 @@ function setSelectedStudentInfo(student) {
       config.submissionSummary = JSON.parse(json) || {};
     } catch (error) {
       console.error(error);
-      setStatusMessage('');
       showProgressDialog();
       await confirmAsync("エラー", "提出状況の取得に失敗しました。\n詳細: " + error.message);
       return false;
     }
-    setStatusMessage('');
     showProgressDialog();
     return true;
   }
@@ -1132,7 +1132,7 @@ function setSelectedStudentInfo(student) {
       // ----- 大学データ全件事前ロード
       const keywords = keywordInput.replace(/　/g, ' ').split(' ').filter(kw => kw); // 空のキーワードを除外
       const filteredData = config.universityCodeList.filter(row =>
-        keywords.every(kw => (row[1] || "").includes(kw) || String(row[0] || "").includes(kw))
+        keywords.every(kw => (row[arrDef.UNIVERSITY_DATA.NAME] || "").includes(kw) || String(row[arrDef.UNIVERSITY_DATA.CODE] || "").includes(kw))
       );
       const limitedData = filteredData.slice(displayStart, displayStart + displayStep);
       const total = filteredData.length;
@@ -1169,12 +1169,12 @@ function setSelectedStudentInfo(student) {
       const tableBody = table.createTBody();
       tableBody.id = "searchTable";
       limitedData.forEach(dataRow => {
-        const code = dataRow[0];
-        const name = dataRow[1];
+        const code = dataRow[arrDef.UNIVERSITY_DATA.CODE];
+        const name = dataRow[arrDef.UNIVERSITY_DATA.NAME];
         const tr = tableBody.insertRow();
         tr.classList.add("result-row");
-        tr.dataset.dcode = dataRow[0];
-        tr.dataset.dname = dataRow[1];
+        tr.dataset.dcode = code;
+        tr.dataset.dname = name;
         // 学校名セル
         const nameCell = tr.insertCell();
         nameCell.textContent = name;
