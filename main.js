@@ -65,15 +65,15 @@ const UNIVERSITY_DATA = {
   CODE: 0,             // 大学コード
   NAME: 1,             // 大学名
   DEADLINE_WEB: 2,     // Web締切
-  DEADLINE_WINDOW: 3,  // 窓口締切
-  DEADLINE_POST: 4,    // 郵送締切
+  DEADLINE_POST: 3,    // 郵送締切
+  DEADLINE_WINDOW: 4,  // 窓口締切
   DAY_EXAM: 5,         // 入試日
   DAY_ANNOUNCE: 6,     // 発表日
   DAY_PROCEDURE: 7     // 手続き締切
 };
 
 // 大学データシートの見出し行（UNIVERSITY_DATA の列順と一致させること）
-const UNIVERSITY_HEADER = ['大学コード', '大学名', 'Web締切', '窓口締切', '郵送締切', '入試日', '発表日', '手続き締切'];
+const UNIVERSITY_HEADER = ['大学コード', '大学名', 'Web締切', '郵送締切', '窓口締切', '入試日', '発表日', '手続き締切'];
 
 // 日付が入る列（日付セルは書式なしの値だと数値で返るため、Date に戻す対象）
 const UNIVERSITY_DATE_COLS = [UNIVERSITY_DATA.DAY_EXAM, UNIVERSITY_DATA.DAY_ANNOUNCE, UNIVERSITY_DATA.DAY_PROCEDURE];
