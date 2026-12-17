@@ -1,6 +1,6 @@
 /*
  * 受験校調査システム (Preferred school survey system)
- * Version 2.6.0
+ * Version 2.6.1
  * * Copyright (c) 2026 Shigeru Suzuki
  * * Released under the MIT License.
  * https://opensource.org/licenses/MIT
@@ -217,13 +217,24 @@ function makeSheetApiRequest_(sheetDef) {
 //================================================================================
 // Webアプリとしてのエントリポイント (doGet)
 function doGet(e) {
-  const settings = getSettings_();
-  const htmlTemplate = HtmlService.createTemplateFromFile('index');
-  const html = htmlTemplate.evaluate();
-  html.setTitle(settings.pageTitle);
-  //html.setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
-  //html.addMetaTag('viewport', 'width=device-width, user-scalable=no, initial-scale=1');
-  return html;
+  try {
+    const settings = getSettings_();
+    const htmlTemplate = HtmlService.createTemplateFromFile('index');
+    const html = htmlTemplate.evaluate();
+    html.setTitle(settings.pageTitle);
+    //html.setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+    //html.addMetaTag('viewport', 'width=device-width, user-scalable=no, initial-scale=1');
+    return html;
+  } catch (err) {
+    // 設定シートの取得に失敗した場合など。空の設定で画面を表示せず、エラーを表示する
+    logErrorToSheet_('doGet', err.message, err.stack);
+    console.error('doGetでエラー: ' + err);
+    const escaped = String(err.message || err).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return HtmlService.createHtmlOutput(
+      '<p>データを取得できなかったため、画面を表示できません。<br>しばらくしてから、もう一度開き直してください。</p>' +
+      '<p style="color:#666;font-size:12px">エラー内容: ' + escaped + '</p>'
+    ).setTitle('エラー');
+  }
 }
 
 function includeFile_(filename) {
@@ -468,16 +479,19 @@ function getInitialData() {
 //--------------------------------------------------------------------------------
 // 生徒一覧取得（教員モード用） - API使用
 function getStudentsList() {
-  if (!isTeacherUser_(Session.getActiveUser().getEmail())) {
-    throw new Error("権限がありません。教員アカウントでアクセスしてください。");
-  }  
   try {
+    if (!isTeacherUser_(Session.getActiveUser().getEmail())) {
+      throw new Error("権限がありません。教員アカウントでアクセスしてください。");
+    }
     // キャッシュ確認
     const allStudentsData = getSheetDataApiWithCache_(DATA_SHEETS.STUDENTS) || [];
     return JSON.stringify(allStudentsData.slice(1)); // ヘッダーを除去して返却
   } catch (e) {
     logErrorToSheet_('getStudentsList', e.message, e.stack);
     console.error('getStudentsListでエラー: ' + e);
+    if (e.message && e.message.includes('権限がありません')) {
+      throw e;
+    }
     throw new Error('作成者に連絡してください。');
   }
 }
@@ -486,7 +500,7 @@ function getStudentsList() {
 function getUniversityDataList() {
   try {
     // 検索用（軽量）データを取得
-    const data = getSheetDataApi_(DATA_SHEETS.DAIGAKU_SEARCH).slice(1);
+    const data = getSheetDataApi_(DATA_SHEETS.DAIGAKU_SEARCH).slice(1); // 取得に失敗した場合は例外になり、下の catch でログ記録・エラー応答になる
     const jsonString = JSON.stringify(data);
     // JSON文字列をBlobに変換してgzip圧縮
     const blob = Utilities.newBlob(jsonString, 'text/plain', 'data.json');
@@ -507,10 +521,10 @@ function getUniversityDataList() {
 //--------------------------------------------------------------------------------
 // 受験データのみの送信 (更新後など) - API使用
 function getExamDataList(mailAddr = Session.getActiveUser().getEmail()) {
-  if (!isValidUser_(mailAddr)) {
-    throw new Error("不正なアクセスです。他人の受験データは閲覧できません。");
-  }
   try {
+    if (!isValidUser_(mailAddr)) {
+      throw new Error("不正なアクセスです。他人の受験データは閲覧できません。");
+    }
     const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
     const spreadsheetId = activeSpreadsheet.getId();
     // 受験データ全体を取得 (A1からH列まで)
@@ -524,6 +538,9 @@ function getExamDataList(mailAddr = Session.getActiveUser().getEmail()) {
   } catch (e) {
     logErrorToSheet_('getExamDataList', e.message, e.stack);
     console.error('getExamDataListでエラー: ' + e);
+    if (e.message && e.message.includes('不正なアクセス')) {
+      throw e;
+    }
     throw new Error('作成者に連絡してください。');
   }
 }
@@ -566,23 +583,24 @@ function getSubmissionSummary() {
 // 受験データの保存 (バリデーション付き・最適化版)
 //
 function sendExamData(strJuken, mailAddr = Session.getActiveUser().getEmail()) {
-  if (!isValidUser_(mailAddr)) { // バリデーション
-    throw new Error("保存権限がありません。不正なアクセスの可能性があります。");
-  }
-  const settings = getSettings_();
-  if (!isTeacherUser_() && String(settings.inputEnable).toLowerCase() !== "true") {
-    throw new Error("現在は入力期間外のため、データを保存できません。");
-  }
-  //const examInputData = JSON.parse(strJuken) || [];
-  const parsedInput = JSON.parse(strJuken) || [];
-  // 大学コードが空の行は登録対象外（保存せず、バリデーション・登録数にも含めない）
-  const examInputData = Array.isArray(parsedInput) ? parsedInput.filter(row => row && String(row[EXAM_DATA.DAIGAKU_CODE] ?? '').trim() !== '') : parsedInput;
-  const activeExamData = examInputData.filter(row => isTrue(row[EXAM_DATA.DEL_FLAG]) !== true); // 削除フラグが立っていないデータのみを抽出してバリデーション
-  validateInputData_(activeExamData);
-  const currentDate = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm:ss');
   const lock = LockService.getDocumentLock();
   let hasLock = false;
   try {
+    // ===== 事前チェック（ロック取得の前）=====
+    if (!isValidUser_(mailAddr)) { // バリデーション
+      throw new Error("保存権限がありません。不正なアクセスの可能性があります。");
+    }
+    const settings = getSettings_();
+    if (!isTeacherUser_() && String(settings.inputEnable).toLowerCase() !== "true") {
+      throw new Error("現在は入力期間外のため、データを保存できません。");
+    }
+    //const examInputData = JSON.parse(strJuken) || [];
+    const parsedInput = JSON.parse(strJuken) || [];
+    // 大学コードが空の行は登録対象外（保存せず、バリデーション・登録数にも含めない）
+    const examInputData = Array.isArray(parsedInput) ? parsedInput.filter(row => row && String(row[EXAM_DATA.DAIGAKU_CODE] ?? '').trim() !== '') : parsedInput;
+    const activeExamData = examInputData.filter(row => isTrue(row[EXAM_DATA.DEL_FLAG]) !== true); // 削除フラグが立っていないデータのみを抽出してバリデーション
+    validateInputData_(activeExamData);
+    const currentDate = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm:ss');
     hasLock = lock.tryLock(10000);
     if (!hasLock) {
       throw new Error('他のユーザーが編集中です。少し待ってから再度お試しください。');
@@ -734,9 +752,8 @@ function sendExamData(strJuken, mailAddr = Session.getActiveUser().getEmail()) {
   } catch (e) {
     logErrorToSheet_('sendExamData', e.message, e.stack);
     console.error('sendExamDataでエラー: ' + e);
-    if (e.message && e.message.includes('他のユーザーが編集中')) {
-      throw e;
-    } else if (e.message && e.message.includes('保存権限')) {
+    // 利用者に伝えるメッセージ（権限・入力期間・入力内容の不備・ロック競合）は、そのまま返す
+    if (e.message && /保存権限|他のユーザーが編集中|入力期間外|データ形式が不正|登録可能件数|は不正です/.test(e.message)) {
       throw e;
     } else {
       throw new Error('データの保存に失敗しました。時間をおいて再度お試しください。');
@@ -760,16 +777,13 @@ function sendExamData(strJuken, mailAddr = Session.getActiveUser().getEmail()) {
 function sendPdf(mailAddr = Session.getActiveUser().getEmail()) {
 
   const timer = createLapTimer_('sendPdf'); // 計測：各工程の所要時間
-
-  if (!isValidUser_(mailAddr)) {
-    throw new Error("不正なアクセスです。他人のPDFは発行できません。");
-  }
-
-  timer.lap('権限チェック');
-
   let ssOutput = null;
   let ssOutputID = null;
   try {
+    if (!isValidUser_(mailAddr)) {
+      throw new Error("不正なアクセスです。他人のPDFは発行できません。");
+    }
+    timer.lap('権限チェック');
     // 受験データ
     const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
     const crrDate = new Date();
@@ -853,7 +867,7 @@ function sendPdf(mailAddr = Session.getActiveUser().getEmail()) {
   } catch (e) {
     logErrorToSheet_('sendPdf', e.message, e.stack);
     console.error('sendPdfでエラー: ' + e);
-    if (e.message && (e.message.includes('学籍データに対象') || e.message.includes('受験校数が上限'))) {
+    if (e.message && (e.message.includes('不正なアクセス') || e.message.includes('学籍データに対象') || e.message.includes('受験校数が上限'))) {
       throw e;
     }
     throw new Error('作成者に連絡してください。');
@@ -1113,15 +1127,15 @@ function getSheetDataApiWithCache_(sheetDef) {
     }
     return data;
   }
-  const data = getSheetDataApi_(sheetDef);
-  // データがあればキャッシュ（空配列はキャッシュしない方が安全？）
+  const data = getSheetDataApi_(sheetDef); // 取得に失敗した場合は例外が伝わるため、下のキャッシュ保存は実行されない
+  // データがあればキャッシュ（空のシートはキャッシュしない）
   if (data && data.length > 0) {
     putCacheSafe_(cache, cacheKey, data); // 6時間（100KB超などで失敗しても続行）
   }
   return data;
 }
 
-// シートデータの取得（共通化）
+// シートデータの取得（共通化）。取得に失敗した場合は、ログを記録したうえで例外を投げる（呼び出し元でエラーとして扱うこと）
 function getSheetDataApi_(sheetDef) {
   try {
     const req = makeSheetApiRequest_(sheetDef);
@@ -1129,11 +1143,10 @@ function getSheetDataApi_(sheetDef) {
     const response = Sheets.Spreadsheets.Values.get(req.id, req.range);
     return response.values || [];
   } catch (e) {
-    logErrorToSheet_('getSheetDataApi_', e.message, e.stack);
+    logErrorToSheet_('getSheetDataApi_', `シート「${sheetDef.SHEET}」の取得に失敗: ${e.message}`, e.stack);
     console.error(e);
-    // エラー時は空配列を返すか、エラーを投げるか
-    // 呼び出し元の期待値に合わせる（空配列）
-    return [];
+    // 空配列を返すと「シートが空」として処理が進み、キャッシュも空で上書きされてしまうため、例外のまま呼び出し元へ伝える
+    throw e;
   }
 }
 
@@ -1212,6 +1225,7 @@ function warmUpCache_(sheetName) {
   if (!sheetDef) {
     sheetDef = { SHEET: sheetName, COLS: 0 };
   }
+  // 取得に失敗した場合は例外が伝わり、キャッシュは更新されない（更新前のキャッシュが残る）
   const data = getSheetDataApi_(sheetDef);
   if (!putCacheSafe_(cache, cacheKey, data)) { // 6時間
     logErrorToSheet_('warmUpCache_', `キャッシュの保存に失敗しました: ${sheetName}`, '100KBを超えている可能性があります。');
@@ -1220,6 +1234,7 @@ function warmUpCache_(sheetName) {
 }
 
 // 全キャッシュの強制更新
+// 更新に失敗したシートがあっても、残りのシートの更新は続ける。失敗があれば、画面があればエラーを表示し、なければ例外にする。
 function warmUpAllCache_() {
   const targetSheets = [
     DATA_SHEETS.SETTINGS.SHEET,
@@ -1228,18 +1243,36 @@ function warmUpAllCache_() {
     DATA_SHEETS.SEL_GOUHI.SHEET,
     DATA_SHEETS.SEL_KEITAI.SHEET
   ];
+  const failed = [];
   targetSheets.forEach(sheetName => {
-    warmUpCache_(sheetName);
+    try {
+      warmUpCache_(sheetName);
+    } catch (e) {
+      failed.push(`${sheetName}: ${e.message}`);
+    }
   });
+  // 画面（UI）が使えない実行（トリガーなど）では ui は null
+  let ui = null;
   try {
-    const ui = SpreadsheetApp.getUi();
+    ui = SpreadsheetApp.getUi();
+  } catch (e) {
+    console.log('UI非対応コンテキストのためダイアログを表示しません: ' + e.message);
+  }
+  if (failed.length > 0) {
+    const message = `次のシートのキャッシュを更新できませんでした。\n（更新前のキャッシュは、そのまま残っています）\n\n${failed.join('\n')}`;
+    logErrorToSheet_('warmUpAllCache_', message, '');
+    if (ui) {
+      ui.alert("キャッシュ更新エラー", message, ui.ButtonSet.OK);
+      return;
+    }
+    throw new Error(message); // トリガー実行では、実行エラーとして記録・通知される
+  }
+  if (ui) {
     ui.alert(
       "キャッシュ更新完了",
       `キャッシュの更新が完了しました。\n\n更新されたキャッシュ:\n- ${DATA_SHEETS.SETTINGS.SHEET}\n- ${DATA_SHEETS.TEACHERS.SHEET}\n- ${DATA_SHEETS.STUDENTS.SHEET}\n- ${DATA_SHEETS.SEL_GOUHI.SHEET}\n- ${DATA_SHEETS.SEL_KEITAI.SHEET}`,
-    ui.ButtonSet.OK
+      ui.ButtonSet.OK
     );
-  } catch(e) {
-    console.log('UI非対応コンテキストのため完了ダイアログをスキップしました: ' + e.message);
   }
 }
 
@@ -1361,7 +1394,9 @@ function importBenesseCsv(csvText) {
     const delimiter = (firstLine.split('\t').length > firstLine.split(',').length) ? '\t' : ',';
     const rawRows = Utilities.parseCsv(cleanedText, delimiter)
       .map(row => row.map(cell => String(cell ?? '').trim().replace(/^['’]+/, '')))
-      .filter(row => row.some(cell => cell !== ''));    const normalizeHeader = (val) => String(val ?? '').replace(/^\uFEFF/, '').normalize('NFKC').trim();
+      .filter(row => row.some(cell => cell !== ''));
+    // 見出しの比較用: BOM を除去し、NFKC 正規化（半角カナを全角に）して、前後の空白を除く
+    const normalizeHeader = (val) => String(val ?? '').replace(/^\uFEFF/, '').normalize('NFKC').trim();
     const headerIndex = rawRows.slice(0, 5).findIndex(row =>
       normalizeHeader(row[BENESSE_DATA.CODE_DAIGAKU]) === '大学コード' &&
       normalizeHeader(row[BENESSE_DATA.CODE_GAKUBU]) === '学部コード'
