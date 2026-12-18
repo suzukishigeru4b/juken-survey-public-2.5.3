@@ -1,6 +1,6 @@
 /*
  * 受験校調査システム (Preferred school survey system)
- * Version 2.6.1
+ * Version 2.6.3
  * * Copyright (c) 2026 Shigeru Suzuki
  * * Released under the MIT License.
  * https://opensource.org/licenses/MIT
@@ -74,9 +74,6 @@ const UNIVERSITY_DATA = {
 
 // 大学データシートの見出し行（UNIVERSITY_DATA の列順と一致させること）
 const UNIVERSITY_HEADER = ['大学コード', '大学名', 'Web締切', '郵送締切', '窓口締切', '入試日', '発表日', '手続き締切'];
-
-// 日付が入る列（日付セルは書式なしの値だと数値で返るため、Date に戻す対象）
-const UNIVERSITY_DATE_COLS = [UNIVERSITY_DATA.DAY_EXAM, UNIVERSITY_DATA.DAY_ANNOUNCE, UNIVERSITY_DATA.DAY_PROCEDURE];
 
 // 合否選択肢の列定義
 const GOUHI_DATA = {
@@ -160,27 +157,13 @@ function convertIfDate_(data, format) {
   }
   return data
 }
-
-// Benesseインポート用：基準年度計算
-// 4月〜12月は同年、1月〜3月は前年を基準とする（年度の開始年）
-function calculateBaseYear_(date) {
-  const year = date.getFullYear();
-  const month = date.getMonth(); // 0-11
-  // 4月(3)より後は同年、それ以外(1-3月)は前年
-  return (month >= 3) ? year : year - 1;
-}
-
-// Benesseインポート用：日付フォーマット変換
-function formatBenesseDate_(mmdd, baseYear) { // baseYearは4桁の年度
-  if (!mmdd || String(mmdd) === "0000" || String(mmdd).length !== 4) {
+// Benesseインポート用：日付フォーマット変換（MMDD → MM/DD 文字列）
+function formatBenesseDate_(mmdd) {
+  const str = String(mmdd ?? '').trim();
+  if (str === '0000' || !/^\d{4}$/.test(str)) {
     return '';
   }
-  const str = String(mmdd);
-  const month = parseInt(str.substring(0, 2), 10);
-  const day = parseInt(str.substring(2), 10);
-  // 4月〜12月は年度、1月〜3月は年度+1
-  const year = (month > 3) ? baseYear : baseYear + 1;
-  return `${year}/${month}/${day}`;
+  return `${str.substring(0, 2)}/${str.substring(2, 4)}`;
 }
 
 // カラム数から列文字(A, B, ..., Z, AA, AB, AC, ..., ZZ, AAA, AAB, ...）を取得するヘルパー
@@ -583,7 +566,7 @@ function getSubmissionSummary() {
 // 受験データの保存 (バリデーション付き・最適化版)
 //
 function sendExamData(strJuken, mailAddr = Session.getActiveUser().getEmail()) {
-  const lock = LockService.getDocumentLock();
+  const lock = LockService.getScriptLock();
   let hasLock = false;
   try {
     // ===== 事前チェック（ロック取得の前）=====
@@ -928,6 +911,8 @@ function fillPdfPage_(sheet, crrDate, studentData, pageExamData, universityRows,
       arrOutput[i][5] = universityData[UNIVERSITY_DATA.DAY_PROCEDURE];
     }
   });
+  // "01/25" などが当年の Date 型に自動変換されるのを防ぐため、日付列（D〜F列）を文字列書式にする
+  sheet.getRange("D11:F40").setNumberFormat('@');
   jRange.setValues(arrOutput);
 }
 
@@ -1175,13 +1160,6 @@ function getRowsByNumbersApi_(sheetName, rowNumbers, lastColLetter, colCount) {
   return rows;
 }
 
-// シートの日付のシリアル値（1899-12-30 からの日数）を、スプレッドシートのタイムゾーンの0時の Date に変換する。
-// ※ SpreadsheetApp の getValues() が返す日付セルと同じ値にするため（PDFテンプレートの表示形式を変えないため）
-function serialToDate_(serial, timeZone) {
-  const ymd = Utilities.formatDate(new Date(Date.UTC(1899, 11, 30) + Math.floor(serial) * 86400000), 'UTC', 'yyyy-MM-dd');
-  return Utilities.parseDate(ymd, timeZone, 'yyyy-MM-dd');
-}
-
 // 受験校DBから、指定メールアドレスの行（論理削除の行を含む）だけを取得する。
 // 戻り値: { rows: 該当行の配列（シート上の順）, scanned: 検索した行数 }
 function getExamRowsByMailAddr_(mailAddr) {
@@ -1196,7 +1174,6 @@ function getExamRowsByMailAddr_(mailAddr) {
 
 // 大学データから、指定した大学コードの行だけを取得する（コードが重複する場合は最初の行）。
 // 戻り値: { rows: 行の配列（UNIVERSITY_DATA の列順）, scanned: 検索した行数 }
-// 日付列（入試日・発表日・手続き締切）が日付セルの場合は Date に変換して返す。
 function getUniversityRowsByCodes_(codes) {
   const wanted = new Set(codes.map(code => String(code)));
   const codeCol = getColumnValuesApi_(DATA_SHEETS.DAIGAKU.SHEET, getColLetter_(UNIVERSITY_DATA.CODE + 1));
@@ -1207,12 +1184,6 @@ function getUniversityRowsByCodes_(codes) {
     if (wanted.has(key) && !rowNumByCode.has(key)) rowNumByCode.set(key, i + 1);
   });
   const rows = getRowsByNumbersApi_(DATA_SHEETS.DAIGAKU.SHEET, [...rowNumByCode.values()], getColLetter_(DATA_SHEETS.DAIGAKU.COLS), DATA_SHEETS.DAIGAKU.COLS);
-  const timeZone = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
-  rows.forEach(row => {
-    UNIVERSITY_DATE_COLS.forEach(c => { // 入試日・発表日・手続き締切（日付セルは書式なしの値だと数値で返るため Date に戻す）
-      if (typeof row[c] === 'number') row[c] = serialToDate_(row[c], timeZone);
-    });
-  });
   return { rows: rows, scanned: codeCol.length };
 }
 
@@ -1334,7 +1305,7 @@ function queryDeleteMarkedRows_() {
 }
 
 function deleteMarkedRows_() { // 削除フラグ付きを一括削除（再書き込み）
-  const lock = LockService.getDocumentLock(); // スプレッドシート単位でロック
+  const lock = LockService.getScriptLock(); // スプレッドシート単位でロック
   try {
     lock.waitLock(120000); // 120秒待機
     const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
@@ -1413,7 +1384,8 @@ function importBenesseCsv(csvText) {
     if (!universitySheet) {
       throw new Error(`シート「${DATA_SHEETS.DAIGAKU.SHEET}」が見つかりません。`);
     }
-    const universityDataRows = universitySheet.getDataRange().getValues();
+    // 既存セルに Date 型が混在している場合にシリアル値へ化けるのを防ぐため表示文字列で取得
+    const universityDataRows = universitySheet.getDataRange().getDisplayValues();
     universityDataRows.shift();
     const universityMap = new Map();
     universityDataRows.forEach(row => {
@@ -1422,8 +1394,6 @@ function importBenesseCsv(csvText) {
 
     const isCalendar = normalizeHeader(benesseDataRows[0][BENESSE_DATA.DAY_NYUSHI]) === '入試日';
     benesseDataRows.shift();
-    // 基準年度の計算
-    const baseYear = calculateBaseYear_(new Date());
     benesseDataRows.forEach(row => {
       const rowData = new Array(UNIVERSITY_HEADER.length).fill(''); // UNIVERSITY_DATA の列順
       let universityCode =
@@ -1448,7 +1418,7 @@ function importBenesseCsv(csvText) {
         let scheduleArray = row.splice(BENESSE_DATA.DAY_SHIMEKIRI_WEB, 7);
         scheduleArray.splice(3, 1); // 不要な列(Window?)を除去
         scheduleArray.forEach((str, i) => { // Web締切〜手続き締切の順に、UNIVERSITY_DATA の列へ格納
-          rowData[UNIVERSITY_DATA.DEADLINE_WEB + i] = formatBenesseDate_(str, baseYear);
+          rowData[UNIVERSITY_DATA.DEADLINE_WEB + i] = formatBenesseDate_(str);
         });
       }
       const existRow = universityMap.get(rowData[UNIVERSITY_DATA.CODE]);
@@ -1464,7 +1434,8 @@ function importBenesseCsv(csvText) {
     universitySheet.clear();
     universitySheet.appendRow(UNIVERSITY_HEADER);
     if (universityDataRows.length > 0) {
-      universitySheet.getRange(2, 1, universityDataRows.length, 1).setNumberFormat('@');
+      // コード列および日付列（"01/25" 等）が自動変換されないよう全列を文字列書式にする
+      universitySheet.getRange(2, 1, universityDataRows.length, UNIVERSITY_HEADER.length).setNumberFormat('@');
       universitySheet.getRange(2, 1, universityDataRows.length, UNIVERSITY_HEADER.length).setValues(universityDataRows);
     }
     // シリアル番号の更新
@@ -1481,20 +1452,10 @@ function importBenesseCsv(csvText) {
 //================================================================================
 // エラーログの記録
 function logErrorToSheet_(type, message, detail) {
-  const lock = LockService.getScriptLock();
-  let hasLock = false;
   try {
-    // ログ記録も同時書き込みを避けるためロックを取得
-    lock.waitLock(5000);
-    hasLock = true;
+    // ログはappendRowで記録するので競合しても行は混ざらない
     const ss = SpreadsheetApp.getActiveSpreadsheet();
-    let sheet = ss.getSheetByName(DATA_SHEETS.ERROR_LOG.SHEET);
-    // シートが存在しない場合は作成
-    if (!sheet) {
-      sheet = ss.insertSheet(DATA_SHEETS.ERROR_LOG.SHEET);
-      sheet.appendRow(['日時', 'ユーザー', '種類', 'メッセージ', '詳細（スタックトレース等）']);
-      sheet.setFrozenRows(1);
-    }
+    const sheet = ss.getSheetByName(DATA_SHEETS.ERROR_LOG.SHEET);
     const userEmail = Session.getActiveUser().getEmail();
     const timestamp = new Date();
     sheet.appendRow([
@@ -1507,9 +1468,5 @@ function logErrorToSheet_(type, message, detail) {
   } catch (e) {
     // ログ記録自体が失敗した場合はStackdriverにのみ記録
     console.error('Failed to log error to sheet: ' + e.toString());
-  } finally {
-    if (hasLock) {
-      lock.releaseLock();
-    }
   }
 }
