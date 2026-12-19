@@ -779,57 +779,143 @@ function sendPdf(mailAddr = Session.getActiveUser().getEmail()) {
     timer.lap('一時スプレッドシート作成');
 
     const srcsheet = activeSpreadsheet.getSheetByName(DATA_SHEETS.PDF_TEMPLATE.SHEET);
-    // 生徒データ
-    const sheetStudents = activeSpreadsheet.getSheetByName(DATA_SHEETS.STUDENTS.SHEET);
-    const mailList = sheetStudents.getRange(1, 1, sheetStudents.getLastRow(), 1).getValues().flat();
+    // 生徒データ（キャッシュから取得）
+    const allStudentsData = getSheetDataApiWithCache_(DATA_SHEETS.STUDENTS) || [];
+    const studentHeader = allStudentsData[0] || [];
+    const studentRow = allStudentsData.find((row, i) => i > 0 && row[STUDENT_DATA.MAIL_ADDR] === mailAddr);
 
     timer.lap('学籍データ取得');
 
-    const idx = mailList.indexOf(mailAddr);
-    if (idx < 0) { // 未登録（-1）のまま getRange(idx + 1 = 0, ...) を呼ぶとエラーになる
+    if (!studentRow) {
       throw new Error('学籍データに対象のメールアドレスが登録されていません。');
     }
-    const studentData = [];
-    const colsStudent = sheetStudents.getLastColumn();
-    studentData.push(sheetStudents.getRange(1, 1, 1, colsStudent).getValues().flat());
-    studentData.push(sheetStudents.getRange(idx + 1, 1, 1, colsStudent).getValues().flat());
-    // 受験データ（対象の生徒の行だけを取得し、論理削除の行を除く）
-    const examResult = getExamRowsByMailAddr_(mailAddr);
-    const examData = examResult.rows.filter(row => isTrue(row[EXAM_DATA.DEL_FLAG]) !== true);
 
-    timer.lap(`受験校DB検索・取得（全${examResult.scanned}行 → ${examData.length}校）`);
+    const studentData = [studentHeader, studentRow];
+
+    // 1往復目: 受験校DB全行・大学データのコード列・テンプレートのG4:P8 を一括取得
+    const ssId = activeSpreadsheet.getId();
+    const examColLetter = getColLetter_(DATA_SHEETS.JUKEN_DB.COLS);
+    const codeColLetter = getColLetter_(UNIVERSITY_DATA.CODE + 1);
+    const tplName = DATA_SHEETS.PDF_TEMPLATE.SHEET;
+    const firstRes = Sheets.Spreadsheets.Values.batchGet(ssId, {
+      ranges: [
+        `'${DATA_SHEETS.JUKEN_DB.SHEET}'!A:${examColLetter}`,
+        `'${DATA_SHEETS.DAIGAKU.SHEET}'!${codeColLetter}:${codeColLetter}`,
+        `'${tplName}'!G4:P8`
+      ],
+      valueRenderOption: 'UNFORMATTED_VALUE'
+    });
+    const firstRanges = firstRes.valueRanges || [];
+    const allExamRows = (firstRanges[0] && firstRanges[0].values) || [];
+    const examData = [];
+    for (let i = 1; i < allExamRows.length; i++) { // i=0 はヘッダー行
+      const row = allExamRows[i];
+      if (row[EXAM_DATA.MAIL_ADDR] === mailAddr && isTrue(row[EXAM_DATA.DEL_FLAG]) !== true) {
+        const padded = row.slice();
+        while (padded.length < DATA_SHEETS.JUKEN_DB.COLS) padded.push('');
+        examData.push(padded);
+      }
+    }
+    const templateValues = (firstRanges[2] && firstRanges[2].values) || [];
+
+    timer.lap(`1往復目 受験校DB等取得（全${allExamRows.length}行 → ${examData.length}校）`);
 
     const pageCount = Math.max(1, Math.ceil(examData.length / PDF_ROWS_PER_PAGE));
     if (pageCount > PDF_MAX_PAGES) {
       throw new Error(`受験校数が上限（${PDF_ROWS_PER_PAGE * PDF_MAX_PAGES}校）を超えているため、調査書交付願を作成できません。`);
     }
-    // 大学データ（受験校の大学コードに該当する行だけを取得）
-    const universityResult = getUniversityRowsByCodes_(examData.map(row => row[EXAM_DATA.DAIGAKU_CODE]));
-    const universityRows = universityResult.rows;
 
-    timer.lap(`大学データ検索・取得（全${universityResult.scanned}行 → ${universityRows.length}件）`);
+    // 大学コード列から該当行番号を特定（重複コードは最初の行）
+    const codeCol = ((firstRanges[1] && firstRanges[1].values) || []).map(r => r[0] ?? '');
+    const wanted = new Set(
+      examData.map(row => String(row[EXAM_DATA.DAIGAKU_CODE] ?? '')).filter(code => code !== '')
+    );
+    const rowNumByCode = new Map();
+    if (wanted.size > 0) {
+      codeCol.forEach((value, i) => {
+        if (i === 0) return; // ヘッダー行
+        const key = String(value);
+        if (wanted.has(key) && !rowNumByCode.has(key)) rowNumByCode.set(key, i + 1);
+      });
+    }
 
-    // ページ数分テンプレートを複製して書き込み（1シート = 1ページ）
+    // 2往復目: 該当する大学データ行（＋2ページ以上かつ自動検出時は番号列候補）を一括取得
+    const needNumberScan = pageCount > 1 && !PDF_NUMBER_COL;
+    const universityRowNums = [...rowNumByCode.values()];
+    const univLastCol = getColLetter_(DATA_SHEETS.DAIGAKU.COLS);
+    let universityRows = [];
+    let numberCol = PDF_NUMBER_COL || 0;
+    if (universityRowNums.length > 0 || needNumberScan) {
+      const secondRanges = universityRowNums.map(n => `'${DATA_SHEETS.DAIGAKU.SHEET}'!A${n}:${univLastCol}${n}`);
+      if (needNumberScan) {
+        secondRanges.push(`'${tplName}'!A11:Z${10 + PDF_ROWS_PER_PAGE}`);
+      }
+      const CHUNK = 40; // GET のURLが長くなりすぎないよう、範囲数を区切る
+      const allValueRanges = [];
+      for (let i = 0; i < secondRanges.length; i += CHUNK) {
+        const res = Sheets.Spreadsheets.Values.batchGet(ssId, {
+          ranges: secondRanges.slice(i, i + CHUNK),
+          valueRenderOption: 'UNFORMATTED_VALUE'
+        });
+        allValueRanges.push(...(res.valueRanges || []));
+      }
+      universityRows = allValueRanges.slice(0, universityRowNums.length).map(vr => {
+        const row = ((vr.values && vr.values[0]) || []).slice();
+        while (row.length < DATA_SHEETS.DAIGAKU.COLS) row.push('');
+        return row;
+      });
+      if (needNumberScan) {
+        const numVr = allValueRanges[universityRowNums.length];
+        numberCol = findPdfNumberColFromValues_((numVr && numVr.values) || []);
+      }
+    }
+
+    timer.lap(`2往復目 大学データ取得（全${codeCol.length}行 → ${universityRows.length}件）`);
+
+    // ページ数分テンプレートを複製（1シート = 1ページ）
     const sheetIds = [];
+    const sheetNames = [];
     for (let p = 0; p < pageCount; p++) {
       const sheetPage = srcsheet.copyTo(ssOutput);
-      sheetPage.setName('p' + (p + 1));
+      const name = 'p' + (p + 1);
+      sheetPage.setName(name);
       sheetIds.push(sheetPage.getSheetId());
+      sheetNames.push(name);
 
       timer.lap(`p${p + 1} テンプレート複製`);
-
-      const offset = p * PDF_ROWS_PER_PAGE;
-      fillPdfPage_(sheetPage, crrDate, studentData, examData.slice(offset, offset + PDF_ROWS_PER_PAGE), universityRows, offset);
-
-      timer.lap(`p${p + 1} データ書込`);
 
     }
     SpreadsheetApp.flush();
 
-    timer.lap('設定取得');
+    timer.lap('複製反映(flush)');
+
+    // 全ページ分のデータ書込を 1回の Sheets API（RAW）で実行
+    const updateData = [];
+    for (let p = 0; p < pageCount; p++) {
+      const offset = p * PDF_ROWS_PER_PAGE;
+      updateData.push(...buildPdfPageUpdates_(
+        sheetNames[p],
+        crrDate,
+        studentData,
+        templateValues,
+        examData.slice(offset, offset + PDF_ROWS_PER_PAGE),
+        universityRows,
+        offset,
+        numberCol
+      ));
+    }
+    Sheets.Spreadsheets.Values.batchUpdate({
+      valueInputOption: 'RAW',
+      data: updateData
+    }, ssOutputID);
+
+    timer.lap('データ書込(API)');
 
     // メール送信
     const settings = getSettings_();
+
+    timer.lap('設定取得');
+
     const title = `${settings.mailTitle || settings.pageTitle}-${studentData[1][STUDENT_DATA.NAME]}`; // 件名: メール件名（設定シート7行目）。空欄のときはページタイトル
     const message = settings.mailMessage;
     const attachmentfiles = [];
@@ -871,61 +957,79 @@ function sendPdf(mailAddr = Session.getActiveUser().getEmail()) {
   }
 }
 
-// スプレッドシートのPDF化ヘルパー
-// PDFテンプレートの1シート（1ページ分）に、日時・生徒情報・受験データを書き込む
+// PDFテンプレートの1ページ分の書き込みリクエスト（Values.batchUpdate 用）を組み立てる
+// ※ P2・G4:P8・A11:F40 の表示形式（書式なしテキスト等）と配置はテンプレート側で設定しておく
 // offset: このページの先頭が全体の何校目か（0始まり）
-function fillPdfPage_(sheet, crrDate, studentData, pageExamData, universityRows, offset) {
+function buildPdfPageUpdates_(sheetName, crrDate, studentData, templateValues, pageExamData, universityRows, offset, numberCol) {
+  const updates = [];
   // 2ページ目以降は番号を振り直す（2ページ目は31〜、3ページ目は61〜）
-  if (offset > 0) {
-    const numberCol = PDF_NUMBER_COL || findPdfNumberCol_(sheet);
-    if (numberCol > 0) {
-      const numbers = Array.from({ length: PDF_ROWS_PER_PAGE }, (_, i) => [offset + i + 1]);
-      sheet.getRange(11, numberCol, PDF_ROWS_PER_PAGE, 1).setValues(numbers);
-    }
+  if (offset > 0 && numberCol > 0) {
+    const numColLetter = getColLetter_(numberCol);
+    const numbers = Array.from({ length: PDF_ROWS_PER_PAGE }, (_, i) => [offset + i + 1]);
+    updates.push({
+      range: `'${sheetName}'!${numColLetter}11:${numColLetter}${10 + PDF_ROWS_PER_PAGE}`,
+      values: numbers
+    });
   }
   // 日時埋め込み
-  const dateRange = sheet.getRange("P2");
-  dateRange.setNumberFormat('@');
-  dateRange.setHorizontalAlignment('right');
-  dateRange.setValue(Utilities.formatDate(crrDate, 'Asia/Tokyo', 'yyyy年MM月dd日 HH時mm分'));
-  // 生徒データ埋め込み
-  const pRange = sheet.getRange('G4:P8');
-  let setDataList = pRange.getValues();
-  for (let i = 0; i < studentData[0].length; i++) {
-    setDataList = setDataList.map(record => record.map(value => String(value).replace('${' + studentData[0][i] + '}', convertIfDate_(studentData[1][i], 'yyyy/MM/dd'))));
-  }
-  pRange.setNumberFormat('@');
-  pRange.setValues(setDataList);
-  // 受験データ埋め込み
-  const jRange = sheet.getRange("A11:F40");
-  const arrOutput = jRange.getValues();
-  pageExamData.forEach((exam, i) => {
-    const universityCode = exam[EXAM_DATA.DAIGAKU_CODE];
-    const universityData = universityRows.find(arr => String(arr[UNIVERSITY_DATA.CODE]) === String(universityCode));
-    if (universityData) {
-      arrOutput[i][0] = universityCode;
-      arrOutput[i][1] = universityData[UNIVERSITY_DATA.NAME];
-      arrOutput[i][2] = exam[EXAM_DATA.KEITAI];
-      arrOutput[i][3] = universityData[UNIVERSITY_DATA.DAY_EXAM];
-      arrOutput[i][4] = universityData[UNIVERSITY_DATA.DAY_ANNOUNCE];
-      arrOutput[i][5] = universityData[UNIVERSITY_DATA.DAY_PROCEDURE];
-    }
+  updates.push({
+    range: `'${sheetName}'!P2`,
+    values: [[Utilities.formatDate(crrDate, 'Asia/Tokyo', 'yyyy年MM月dd日 HH時mm分')]]
   });
-  // "01/25" などが当年の Date 型に自動変換されるのを防ぐため、日付列（D〜F列）を文字列書式にする
-  sheet.getRange("D11:F40").setNumberFormat('@');
-  jRange.setValues(arrOutput);
+  // 生徒データ埋め込み（テンプレート G4:P8 のうち ${...} を含むセルだけ置換して更新）
+  const headers = studentData[0] || [];
+  const studentRow = studentData[1] || [];
+  templateValues.forEach((row, r) => {
+    row.forEach((value, c) => {
+      if (typeof value !== 'string' || !value.includes('${')) return;
+      let replaced = value;
+      for (let i = 0; i < headers.length; i++) {
+        const val = studentRow[i] !== undefined ? studentRow[i] : '';
+        replaced = replaced.replace('${' + headers[i] + '}', convertIfDate_(val, 'yyyy/MM/dd'));
+      }
+      if (replaced !== value) {
+        const cell = `${getColLetter_(7 + c)}${4 + r}`; // G4 起点（G=7列目, 4行目）
+        updates.push({
+          range: `'${sheetName}'!${cell}`,
+          values: [[replaced]]
+        });
+      }
+    });
+  });
+  // 受験データ埋め込み（RAW なので大学コードの先頭ゼロや "01/25" が自動変換されない）
+  if (pageExamData.length > 0) {
+    const arrOutput = pageExamData.map(exam => {
+      const universityCode = exam[EXAM_DATA.DAIGAKU_CODE];
+      const universityData = universityRows.find(arr => String(arr[UNIVERSITY_DATA.CODE]) === String(universityCode));
+      if (!universityData) {
+        return ['', '', '', '', '', ''];
+      }
+      return [
+        String(universityCode),
+        universityData[UNIVERSITY_DATA.NAME] ?? '',
+        exam[EXAM_DATA.KEITAI] ?? '',
+        universityData[UNIVERSITY_DATA.DAY_EXAM] ?? '',
+        universityData[UNIVERSITY_DATA.DAY_ANNOUNCE] ?? '',
+        universityData[UNIVERSITY_DATA.DAY_PROCEDURE] ?? ''
+      ];
+    });
+    updates.push({
+      range: `'${sheetName}'!A11:F${10 + pageExamData.length}`,
+      values: arrOutput
+    });
+  }
+  return updates;
 }
 
-// テンプレートの番号列（11〜40行目が 1〜30 の連番になっている列）の列番号（1始まり）を返す。見つからなければ 0
-// ※ 受験データを書き込む前のシートで呼ぶこと
-function findPdfNumberCol_(sheet) {
-  const lastCol = Math.min(sheet.getLastColumn(), 26);
-  if (lastCol < 1) return 0;
-  const values = sheet.getRange(11, 1, PDF_ROWS_PER_PAGE, lastCol).getValues();
+// テンプレート A11:Z40 の値配列から番号列（11〜40行目が 1〜30 の連番になっている列）の列番号（1始まり）を返す。見つからなければ 0
+function findPdfNumberColFromValues_(values) {
+  const maxCol = values.reduce((max, row) => Math.max(max, row.length), 0);
+  const lastCol = Math.min(maxCol, 26);
   for (let c = 0; c < lastCol; c++) {
     let isSerial = true;
     for (let r = 0; r < PDF_ROWS_PER_PAGE; r++) {
-      if (values[r][c] === '' || Number(values[r][c]) !== r + 1) {
+      const val = (values[r] && values[r][c] !== undefined) ? values[r][c] : '';
+      if (val === '' || Number(val) !== r + 1) {
         isSerial = false;
         break;
       }
@@ -1133,58 +1237,6 @@ function getSheetDataApi_(sheetDef) {
     // 空配列を返すと「シートが空」として処理が進み、キャッシュも空で上書きされてしまうため、例外のまま呼び出し元へ伝える
     throw e;
   }
-}
-
-// 指定シートの1列（例: 'B'）を、書式なしの値で全行取得する（Sheets API）。空セルは '' にする。
-function getColumnValuesApi_(sheetName, colLetter) {
-  const ssId = SpreadsheetApp.getActiveSpreadsheet().getId();
-  const res = Sheets.Spreadsheets.Values.get(ssId, `'${sheetName}'!${colLetter}:${colLetter}`, { valueRenderOption: 'UNFORMATTED_VALUE' });
-  return (res.values || []).map(r => r[0] ?? '');
-}
-
-// 指定した行番号（1始まり）の行を、A列〜lastColLetter列まで、書式なしの値でまとめて取得する（batchGet）。
-// 返す配列は rowNumbers と同じ順で、各行は列数ぶんに補完する（末尾の空セルは API が省略するため）。
-function getRowsByNumbersApi_(sheetName, rowNumbers, lastColLetter, colCount) {
-  const ssId = SpreadsheetApp.getActiveSpreadsheet().getId();
-  const CHUNK = 40; // GET のURLが長くなりすぎないよう、範囲数を区切る
-  const rows = [];
-  for (let i = 0; i < rowNumbers.length; i += CHUNK) {
-    const ranges = rowNumbers.slice(i, i + CHUNK).map(n => `'${sheetName}'!A${n}:${lastColLetter}${n}`);
-    const res = Sheets.Spreadsheets.Values.batchGet(ssId, { ranges: ranges, valueRenderOption: 'UNFORMATTED_VALUE' });
-    (res.valueRanges || []).forEach(vr => {
-      const row = ((vr.values && vr.values[0]) || []).slice();
-      while (row.length < colCount) row.push('');
-      rows.push(row);
-    });
-  }
-  return rows;
-}
-
-// 受験校DBから、指定メールアドレスの行（論理削除の行を含む）だけを取得する。
-// 戻り値: { rows: 該当行の配列（シート上の順）, scanned: 検索した行数 }
-function getExamRowsByMailAddr_(mailAddr) {
-  const mailCol = getColumnValuesApi_(DATA_SHEETS.JUKEN_DB.SHEET, 'B');
-  const rowNumbers = [];
-  mailCol.forEach((value, i) => {
-    if (i > 0 && value === mailAddr) rowNumbers.push(i + 1); // i=0 はヘッダー行
-  });
-  const rows = getRowsByNumbersApi_(DATA_SHEETS.JUKEN_DB.SHEET, rowNumbers, 'H', DATA_SHEETS.JUKEN_DB.COLS);
-  return { rows: rows, scanned: mailCol.length };
-}
-
-// 大学データから、指定した大学コードの行だけを取得する（コードが重複する場合は最初の行）。
-// 戻り値: { rows: 行の配列（UNIVERSITY_DATA の列順）, scanned: 検索した行数 }
-function getUniversityRowsByCodes_(codes) {
-  const wanted = new Set(codes.map(code => String(code)));
-  const codeCol = getColumnValuesApi_(DATA_SHEETS.DAIGAKU.SHEET, getColLetter_(UNIVERSITY_DATA.CODE + 1));
-  const rowNumByCode = new Map();
-  codeCol.forEach((value, i) => {
-    if (i === 0) return; // ヘッダー行
-    const key = String(value);
-    if (wanted.has(key) && !rowNumByCode.has(key)) rowNumByCode.set(key, i + 1);
-  });
-  const rows = getRowsByNumbersApi_(DATA_SHEETS.DAIGAKU.SHEET, [...rowNumByCode.values()], getColLetter_(DATA_SHEETS.DAIGAKU.COLS), DATA_SHEETS.DAIGAKU.COLS);
-  return { rows: rows, scanned: codeCol.length };
 }
 
 // キャッシュの強制更新
